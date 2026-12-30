@@ -81,7 +81,11 @@ jobs:
         run: |
           mkdir -p dist
           find build -type d \( -name '*.vst3' -o -name '*.component' \) -exec cp -R {} dist/ \;
-          ls -la dist
+          # Bundle the example MIDI files with the plugin
+          # (v1.0.0 artifact shipped without them).
+          mkdir -p dist/examples
+          cp examples/*.mid dist/examples/
+          ls -la dist dist/examples
           ditto -c -k --keepParent dist ReviChoirEN-macOS.zip
 
       - name: Upload artefacts
