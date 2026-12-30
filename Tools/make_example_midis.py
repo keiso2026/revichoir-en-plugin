@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
-"""Generate the ReviChoir EN example MIDIs (SPEC section 7).
+"""Generate the ReviChoir EN example MIDI (lyrics mode, v1.1.0).
 
-Files (examples/):
-  revichoir-en_example_amazing-grace_90bpm_start-at-bar5.mid
-  revichoir-en_phoneme-chart_100bpm_start-at-bar5.mid
-  revichoir-en_minimal-pairs_100bpm_start-at-bar5.mid
+File (examples/):
+  revichoir-en_amazing-grace-melody_90bpm_start-at-bar1.mid
 
-Conventions (standing MIDI rules): meta text ASCII only, song
-starts at file bar 5 (first 4 bars empty), melody and selectors
-on separate tracks, same MIDI channel (0). Selector notes are
-staggered by 2 ticks in phoneme order just before the pitch note
-(SPEC 4.1); coda selectors sit at 72% of the word, y/w glides at
-55% (SPEC 4.2/4.3).
+Melody only, no selector notes: the plugin sings the default
+lyrics text (one line per bar, DAW bar 1 = lyrics line 1).
+Meta text is ASCII only. This example starts at bar 1 by the
+user's instruction for the lyrics-mode trial (the usual
+bar-5 start does not apply here). The retired keyswitch
+examples live in legacy/ and are no longer generated.
 
 Amazing Grace: words by John Newton (1725-1807, printed 1779),
 tune NEW BRITAIN, an American folk melody first printed in 1829.
@@ -168,9 +166,44 @@ def minimal_pairs(out):
         s.word(onset, vowel, coda, 60, 0.9, glide, gap=0.35)
     s.write(out, "Minimal Pairs")
 
+def amazing_grace_melody(out):
+    """Melody only, 3/4, 90 BPM, C major, starting at bar 1.
+    (bar, beat in bar, pitch, beats); one lyric line per bar,
+    matching the plugin default lyrics text."""
+    notes = [
+        (1, 2, 55, 1),                                  # A-
+        (2, 0, 60, 2), (2, 2, 64, 1),                   # -ma-zing
+        (3, 0, 60, 2), (3, 2, 64, 1),                   # grace how
+        (4, 0, 62, 2), (4, 2, 60, 1),                   # sweet the
+        (5, 0, 57, 2), (5, 2, 55, 1),                   # sound that
+        (6, 0, 60, 2), (6, 2, 64, 1),                   # saved a
+        (7, 0, 67, 2), (7, 2, 64, 1),                   # wretch like
+        (8, 0, 62, 2), (8, 2, 55, 1),                   # me I
+        (9, 0, 60, 2), (9, 2, 64, 1),                   # once was
+        (10, 0, 60, 2), (10, 2, 64, 1),                 # lost but
+        (11, 0, 62, 2), (11, 2, 60, 1),                 # now am
+        (12, 0, 57, 2), (12, 2, 55, 1),                 # found was
+        (13, 0, 60, 2), (13, 2, 64, 1),                 # blind but
+        (14, 0, 67, 2), (14, 2, 64, 1),                 # now I
+        (15, 0, 62, 2), (15, 2, 60, 1),                 # see (melisma)
+    ]
+    conductor = [meta(0, 0x03, "Conductor"),
+                 (0, b"\xff\x58\x04" + bytes([3, 2, 24, 8])),
+                 (0, b"\xff\x51\x03" + struct.pack(">I", int(60_000_000 / 90))[1:]),
+                 meta(0, 0x06, "Verse")]
+    melody = [meta(0, 0x03, "Melody")]
+    for bar, beat, pitch, beats in notes:
+        start = int(round(((bar - 1) * 3 + beat) * PPQ))
+        dur = int(round(beats * PPQ))
+        melody.append(note_on(start, pitch, 100))
+        melody.append(note_off(start + dur - 24, pitch))
+    header = b"MThd" + struct.pack(">IHHH", 6, 1, 2, PPQ)
+    data = header + track(conductor) + track(melody)
+    Path(out).write_bytes(data)
+    print(f"wrote {out} ({len(data)} bytes)")
+
 if __name__ == "__main__":
     examples = Path(__file__).resolve().parent.parent / "examples"
     examples.mkdir(exist_ok=True)
-    amazing_grace(examples / "revichoir-en_example_amazing-grace_90bpm_start-at-bar5.mid")
-    phoneme_chart(examples / "revichoir-en_phoneme-chart_100bpm_start-at-bar5.mid")
-    minimal_pairs(examples / "revichoir-en_minimal-pairs_100bpm_start-at-bar5.mid")
+    amazing_grace_melody(
+        examples / "revichoir-en_amazing-grace-melody_90bpm_start-at-bar1.mid")

@@ -6,6 +6,7 @@
 // (standing rule, 2026-12-07 - applies to every plugin).
 #include <JuceHeader.h>
 #include "../Source/PluginProcessor.h"
+#include "../Source/PluginEditor.h"
 int main (int argc, char* argv[])
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -14,6 +15,11 @@ int main (int argc, char* argv[])
     std::unique_ptr<juce::AudioProcessorEditor> editor (processor.createEditor());
     if (editor == nullptr) { std::fprintf (stderr, "no editor\n"); return 1; }
     editor->setVisible (true);
+    // Optional second argument "sound": capture with the Sound
+    // panel open (both states need a visual check).
+    if (argc > 2 && juce::String (argv[2]) == "sound")
+        if (auto* ed = dynamic_cast<ReviChoirENAudioProcessorEditor*> (editor.get()))
+            ed->setSoundPanelOpen (true);
     auto image = editor->createComponentSnapshot (editor->getLocalBounds(), false, 2.0f);
     juce::File out = juce::File::getCurrentWorkingDirectory().getChildFile ("ui-capture.png");
     if (argc > 1) out = juce::File (argv[1]);
