@@ -8,35 +8,38 @@
 （rを発音する形）を基準にしています。
 
 - エンジン3種：FOF（減衰正弦波グレイン）／VOSIM（sin²パルス列）／
-  PAF（波形整形＋位相整列キャリア）。同じ母音表・同じ操作系で
-  聴き比べできます
-- 英語の音素セレクト操作：ノート48以上が音程、24〜47が子音
-  24種（p b t d k g f v th dh s z sh zh h ch j m n ng l r w y）、
-  12〜23が母音12種、11がクリア、10が息（ささやき）です
-- 音程ノートの前に置いた子音は語頭（オンセット）の待ち行列に
-  入ります（最大3個、str-等のクラスタは約180msに圧縮）。
-  母音が鳴っている間に置いた子音は語末（コーダ）としてその場で
-  鳴り（最大3個、-kst等）、y／wは二重母音の滑りになります
-  （my = ah＋y滑り、now = ah＋w滑り、joy = aw＋y滑り）
-- 和音対応：無音からの最初の音だけが語頭子音を担当し、追加音は
-  母音から参加します（合唱）。音程16音×アンサンブル最大4声
+  PAF（波形整形＋位相整列キャリア）
+- リリックモード（v1.1.0）：歌詞欄に英文を打ち、メロディの
+  ノート1つごとに次の音節を歌います。音節は小節を跨いで
+  持ち越します。「|」は小節線で、区間が順に小節に対応し
+  小節頭で位置を合わせます（「||」は2小節分。単語はそのまま
+  書き、ハイフン分割は不要です）。DAWの1小節目が歌詞の
+  最初の区間（Start barで変更可）。複数音節の単語は次の
+  ノートが次の音節、300msを超える間が空いたら次の単語へ
+  進みます。和音は同じ音節を一緒に歌います
+- 発音辞書は試作としてAmazing Grace 1番の単語のみ内蔵。
+  辞書にない単語は赤字で表示され「la」で代用発音します
+- 音色はプリセット選択中心で、エンジンとノブは「Sound」
+  パネルに隠れています（既定は閉）。Outputは右下常時表示
 - 楽器プラグインのためONチェックボックス／バイパス／Mixはありません
 - ファクトリープリセット14種、ユーザープリセット保存／削除
   （「User: 名前」表示）、A/B比較（A→Bコピー付き、DAWプロジェクト
   に保存）、プリセット変更表示「 *」
-- 同梱例MIDI（examples/）：Amazing Grace（1番、Cメジャー。
-  作詞は1779年、曲は1829年初出のアメリカ民謡で、どちらも
-  著作権切れ）、音素チャート、最小対。メロディとセレクタは
-  別トラック・同一チャンネル、曲はファイル上5小節目から
-  始まります
+- 同梱例MIDI（examples/）：Amazing Graceメロディのみ
+  （1番、Cメジャー、90BPM、3/4、1小節目開始。作詞は1779年、
+  曲は1829年初出のアメリカ民謡で、どちらも著作権切れ）。
+  デフォルト歌詞のままDAWで再生するとそのまま歌います
 
 Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.0.0 source implemented and verified on Linux
-(DSP tests, UI capture, listening WAVs). Mac build waits for
-ご主人様's separate instruction. See SPEC.md and PROGRESS.md.
+Status: v1.0.0 Mac build succeeded (GitHub Actions run #1,
+artifact ReviChoirEN-macOS). v1.1.0 simple lyrics mode
+(including the v1.0.1 consonant-clarity revision) is a local
+trial verified on Linux; its GitHub upload and Mac build wait
+for ご主人様's separate instruction.
+See SPEC.md and PROGRESS.md.
 
 ## MIDI CC
 
@@ -78,9 +81,12 @@ Program change: PC0-13 = factory presets, PC14+ = user presets.
 
 1. Actions タブで完了した実行（run）を開きます
 2. ページ下部の **Artifacts** から `ReviChoirEN-macOS` をダウンロードします（要GitHubログイン）
-3. zip を展開すると、中に次の2つが入っています
+3. zip を展開すると、中に次のものが入っています
    - `ReviChoir EN.vst3`
    - `ReviChoir EN.component`
+   - `examples/` フォルダ（サンプルMIDI：Amazing Grace
+     メロディのみ、1小節目開始。DAWへ読み込んで、デフォルト
+     歌詞のまま再生するとそのまま歌います）
 
 ### 3. Mac にインストールする
 
@@ -132,16 +138,44 @@ done
 1. Studio One などの DAW を起動します（起動時にスキャンされます）。すでに起動していた場合はプラグインの再スキャンを実行してください
 2. 楽器（インストゥルメント）一覧に **ReviChoir EN**（keiso 製）が表示されれば成功です
 3. 確認ポイント：
-   - ノート48以上で音が鳴り、子音・母音セレクタで発音が
-     切り替わること（GUIの音節表示も追従すること）
-   - 語頭クラスタ（str-等）と語末子音（-ng、-kst等）、
-     y／w滑りの二重母音
-   - エンジン3種（FOF／VOSIM／PAF）の聴き比べ
-   - 和音で語頭子音が最初の音だけに付くこと
+   - 例MIDIを読み込んで1小節目から再生し、歌詞欄の行と
+     小節が合ってAmazing Graceを歌うこと
+   - 現在の行・単語表示が追従すること、辞書にない単語が
+     赤字で出ること
+   - Soundパネルの開閉とエンジン3種（FOF／VOSIM／PAF）の
+     聴き比べ
+   - 和音で同じ音節を一緒に歌うこと
    - プリセット切替、A/B比較、ユーザープリセットの保存／削除
    - Outputの音量感（プリセット切替でOutputが変わらないこと）
 
 ## Changelog
+
+### v1.1.0
+
+- Simple lyrics mode trial: keyswitch phoneme input retired.
+  Type English lyrics (plain words, no hyphen splitting) and
+  each melody note sings the next syllable; syllables carry
+  over bar lines as one stream. "|" marks a bar line: sections
+  map to successive bars and re-align at each bar head
+  ("||" = a two-bar section, e.g. a word carried over the
+  bar line). DAW bar 1 = first section by default (Start bar
+  adjustable); discontinuous transport jumps re-sync to the
+  current bar's section. A gap over 300 ms skips to the next
+  word; chords share one syllable. Built-in dictionary covers
+  only the Amazing Grace verse-1 words for now (unknown words
+  sing "la" and are listed in red). Sound shaping is
+  preset-first with engine/knobs hidden in a closed-by-default
+  Sound panel. Includes v1.0.1 below.
+
+### v1.0.1
+
+- Consonant clarity revision after a blind listening check:
+  fricative noise bands separated (s high, sh low, th/dh
+  exaggerated), longer closures and affricate frication,
+  audible word-final stop bursts, nasal place cues (m/n/ng),
+  lower r F3 against clear l, and cluster segment floors so
+  str-/spr- keep every consonant inside the 180 ms onset.
+  No parameter, preset or vowel-table changes.
 
 ### v1.0.0
 
