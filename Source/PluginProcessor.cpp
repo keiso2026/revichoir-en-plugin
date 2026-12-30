@@ -51,6 +51,10 @@ ReviChoirENAudioProcessor::ReviChoirENAudioProcessor()
     };
     for (const auto& e : ccTable)
         ccParams[(size_t) e.cc] = apvts.getParameter (e.id);
+    lyricsText = keisoplug::defaultLyricsText();
+    parsedLyrics = std::make_shared<const keisoplug::ParsedLyrics> (
+        keisoplug::parseLyrics (lyricsText));
+    currentLyricDisplay = "Lyrics ready";
 }
 ReviChoirENAudioProcessor::~ReviChoirENAudioProcessor() = default;
 
@@ -428,40 +432,27 @@ void ReviChoirENAudioProcessor::handleMidiMessage (const juce::MidiMessage& msg)
     {
         const int note = msg.getNoteNumber();
         if (note >= 48)
-        {
-            dsp.noteOn (note, msg.getFloatVelocity());
-        }
-        else if (note >= 24)
-        {
-            // Consonant selectors (SPEC 4): 24-47 = p b t d k g
-            // f v th dh s z sh zh h ch j m n ng l r w y, in Cons
-            // enum order. Before a pitch note they queue an onset
-            // cluster; while a vowel sounds they trigger the coda
-            // (y/w glide the vowel). See PluginDSP selectConsonant.
-            dsp.selectConsonant ((Cons) (note - 24));
-        }
-        else if (note >= 12)
-        {
-            // Vowel selectors (SPEC 3.2): 12-23 = i ih eI eh ae
-            // ah aw oU uh oo u2 schwa, chromatic.
-            dsp.selectVowel (note - 12);
-        }
-        else if (note == 11)
-        {
-            dsp.clearSelection(); // clear queued onset / breath
-        }
-        else if (note == 10)
-        {
-            dsp.selectBreath(); // whispered vowel
-        }
-        // Notes below 10: ignored.
+            handleLyricNoteOn (note, msg.getFloatVelocity());
+        // Notes below 48 were the retired keyswitch selectors;
+        // they are ignored in lyrics mode.
     }
     else if (msg.isNoteOff())
     {
         const int note = msg.getNoteNumber();
         if (note >= 48)
+        {
+            for (int i = 0; i < heldLyricCount; ++i)
+                if (heldLyricNotes[i] == note)
+                {
+                    for (int j = i + 1; j < heldLyricCount; ++j)
+                        heldLyricNotes[j - 1] = heldLyricNotes[j];
+                    --heldLyricCount;
+                    break;
+                }
+            if (heldLyricCount == 0)
+                lastNoteOffSample = sampleCounter;
             dsp.noteOff (note);
-        // Selector note-offs do nothing (latched selection).
+        }
     }
     else if (msg.isPitchWheel())
     {
@@ -499,6 +490,420 @@ void ReviChoirENAudioProcessor::handleMidiMessage (const juce::MidiMessage& msg)
     }
 }
 
+
+// --- Lyrics mode -------------------------------------------------
+void ReviChoirENAudioProcessor::setLyricsText (const juce::String& text)
+{
+    {
+        const juce::ScopedLock lock (lyricsLock);
+        lyricsText = text;
+        parsedLyrics = std::make_shared<const keisoplug::ParsedLyrics> (
+            keisoplug::parseLyrics (text));
+    }
+    lyricLineIndex.store (0);
+    lyricSyllableIndex.store (0);
+    lyricSyncPending.store (true); // re-anchor at next note
+    lyricGapSkipArmed.store (false);
+}
+juce::String ReviChoirENAudioProcessor::getLyricsText() const
+{
+    const juce::ScopedLock lock (lyricsLock);
+    return lyricsText;
+}
+void ReviChoirENAudioProcessor::setLyricsStartBar (int bar)
+{
+    lyricsStartBar.store (juce::jlimit (1, 999, bar));
+    lyricLineIndex.store (0);
+    lyricSyllableIndex.store (0);
+    lyricSyncPending.store (true);
+    lyricGapSkipArmed.store (false);
+}
+juce::String ReviChoirENAudioProcessor::getCurrentLyricDisplay() const
+{
+    const juce::ScopedLock lock (lyricDisplayLock);
+    return currentLyricDisplay;
+}
+juce::String ReviChoirENAudioProcessor::getDebugLastSungWord() const
+{
+    const juce::ScopedLock lock (lyricDisplayLock);
+    return lastSungWord;
+}
+juce::StringArray ReviChoirENAudioProcessor::getUnknownLyricWords() const
+{
+    auto parsed = parsedLyricsSnapshot();
+    return parsed != nullptr ? parsed->unknownWords : juce::StringArray {};
+}
+std::shared_ptr<const keisoplug::ParsedLyrics>
+ReviChoirENAudioProcessor::parsedLyricsSnapshot() const
+{
+    const juce::ScopedLock lock (lyricsLock);
+    return parsedLyrics;
+}
+void ReviChoirENAudioProcessor::setTransportOverride (double ppq, int num,
+                                                      int den, bool playing)
+{
+    transportOverridePpq.store (ppq);
+    transportOverrideNumerator.store (juce::jmax (1, num));
+    transportOverrideDenominator.store (juce::jmax (1, den));
+    transportOverridePlaying.store (playing);
+    transportOverrideSet.store (true);
+}
+
+void ReviChoirENAudioProcessor::updateTransportForBlock()
+{
+    bool known = false;
+    double ppq = 0.0, beatsPerBar = 4.0;
+    bool playing = false;
+    if (auto* playHead = getPlayHead())
+    {
+        if (auto position = playHead->getPosition())
+        {
+            if (auto ppqPos = position->getPpqPosition())
+            {
+                known = true;
+                ppq = *ppqPos;
+                playing = position->getIsPlaying();
+                if (auto sig = position->getTimeSignature())
+                    beatsPerBar = (double) sig->numerator * 4.0
+                                  / (double) juce::jmax (1, sig->denominator);
+            }
+        }
+    }
+    if (! known && transportOverrideSet.load())
+    {
+        known = true;
+        ppq = transportOverridePpq.load();
+        playing = transportOverridePlaying.load();
+        beatsPerBar = (double) transportOverrideNumerator.load() * 4.0
+                      / (double) transportOverrideDenominator.load();
+    }
+    if (known)
+    {
+        // Sync rule only: on a discontinuous transport jump
+        // (playback start, loop fold-back, seek either way) the
+        // next note re-anchors to its bar's line head. During
+        // continuous playback the syllable stream carries over
+        // bar lines and is never reset here. A ppq step over
+        // one beat between blocks cannot be normal playback
+        // (a 512-sample block is ~0.02 beats at 120 BPM).
+        if ((playing && ! lastTransportPlaying)
+            || ppq < lastTransportPpq - 0.01
+            || ppq > lastTransportPpq + 1.0)
+        {
+            lyricSyncPending.store (true);
+            lyricGapSkipArmed.store (false);
+        }
+        lastTransportPpq = ppq;
+        lastTransportPlaying = playing;
+    }
+    transportKnown = known;
+    transportPpq = ppq;
+    transportBeatsPerBar = juce::jmax (0.25, beatsPerBar);
+    transportPlaying = playing;
+}
+
+void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
+{
+    const std::int64_t now = sampleCounter;
+    // Same pitch still held: a retrigger, not a chord addition.
+    for (int i = 0; i < heldLyricCount; ++i)
+        if (heldLyricNotes[i] == note)
+        {
+            for (int j = i + 1; j < heldLyricCount; ++j)
+                heldLyricNotes[j - 1] = heldLyricNotes[j];
+            --heldLyricCount;
+            break;
+        }
+    auto addHeld = [this, note]
+    {
+        if (heldLyricCount < 32)
+            heldLyricNotes[heldLyricCount++] = note;
+    };
+    // Chord: notes arriving together sing the same syllable.
+    if (heldLyricCount > 0
+        && now - lastArticulationSample <= (std::int64_t) (0.030 * currentSampleRate))
+    {
+        dsp.joinNote (note, velocity);
+        addHeld();
+        return;
+    }
+
+    auto parsed = parsedLyricsSnapshot();
+    if (parsed == nullptr || parsed->lines.empty())
+    {
+        dsp.noteOnMelisma (note, velocity);
+        addHeld();
+        return;
+    }
+    const int numLines = (int) parsed->lines.size();
+    int totalSyllables = 0;
+    for (const auto& l : parsed->lines)
+        totalSyllables += (int) l.syllables.size();
+    if (totalSyllables == 0)
+    {
+        dsp.noteOnMelisma (note, velocity);
+        lastArticulationSample = now;
+        addHeld();
+        return;
+    }
+    int lineIndex = lyricLineIndex.load();
+    int syllableIndex = lyricSyllableIndex.load();
+    const int barIndex = transportKnown
+        ? (int) std::floor (transportPpq / transportBeatsPerBar + 1.0e-6)
+        : -9999;
+    const bool gapOver300 = heldLyricCount == 0 && lastNoteOffSample >= 0
+        && now - lastNoteOffSample
+               > (std::int64_t) (0.300 * currentSampleRate);
+
+    // Section for a bar offset, honouring "||" multi-bar
+    // sections. Returns -1 when the bar falls inside a
+    // multi-bar section (not at a section head).
+    auto sectionForBarOffset = [&] (int barOffset, bool headOnly) -> int
+    {
+        int totalSpan = 0;
+        for (int i = 0; i < numLines; ++i)
+            totalSpan += i < (int) parsed->sectionBarSpans.size()
+                ? juce::jmax (1, parsed->sectionBarSpans[(size_t) i]) : 1;
+        if (totalSpan <= 0)
+            return 0;
+        int pos = ((barOffset % totalSpan) + totalSpan) % totalSpan;
+        for (int i = 0; i < numLines; ++i)
+        {
+            const int span = i < (int) parsed->sectionBarSpans.size()
+                ? juce::jmax (1, parsed->sectionBarSpans[(size_t) i]) : 1;
+            if (pos < span)
+                return headOnly && pos != 0 ? -1 : i;
+            pos -= span;
+        }
+        return 0;
+    };
+
+    // Sync rule (only on discontinuous transport jumps, flagged
+    // by updateTransportForBlock, or after a lyrics/start-bar
+    // edit): re-anchor to the current bar's line head. Starting
+    // mid-bar sings that line from its first syllable; which
+    // note of the bar it is is not estimated. Before the start
+    // bar the note is melisma and sync stays pending.
+    if (lyricSyncPending.load() && transportKnown)
+    {
+        const int lineForBar = barIndex - (lyricsStartBar.load() - 1);
+        if (lineForBar < 0)
+        {
+            dsp.noteOnMelisma (note, velocity);
+            lastArticulationSample = now;
+            addHeld();
+            return;
+        }
+        lineIndex = sectionForBarOffset (lineForBar, false);
+        syllableIndex = 0;
+        lyricSyncPending.store (false);
+        lyricGapSkipArmed.store (false);
+        lyricExhaustedBarIndex = -9999;
+        lyricLastNoteBarIndex = barIndex;
+    }
+    else if (parsed->hasBarMarkers && transportKnown && transportPlaying
+             && lyricLastNoteBarIndex != -9999
+             && barIndex != lyricLastNoteBarIndex)
+    {
+        // Bar head crossed during continuous playback: align
+        // to this bar's "|" section head, discarding any
+        // syllables left in the previous section. Sections
+        // map to successive bars from the start bar, wrapping
+        // after the last section.
+        const int lineForBar = barIndex - (lyricsStartBar.load() - 1);
+        const int section = lineForBar >= 0
+            ? sectionForBarOffset (lineForBar, true) : -1;
+        if (section >= 0)
+        {
+            lineIndex = section;
+            syllableIndex = 0;
+            lyricGapSkipArmed.store (false);
+            lyricExhaustedBarIndex = -9999;
+        }
+    }
+    else if (lyricSyncPending.load())
+    {
+        // No transport: start from the stream head.
+        lineIndex = 0;
+        syllableIndex = 0;
+        lyricSyncPending.store (false);
+        lyricGapSkipArmed.store (false);
+        lyricExhaustedBarIndex = -9999;
+    }
+
+    // Stream helpers. Position (line, syllable) is the next
+    // syllable to sing; lines are only a visual grouping and
+    // syllables carry over bar lines during continuous play.
+    auto syllableAt = [&] (int li, int si) -> const keisoplug::LyricSyllable*
+    {
+        if (li < 0 || li >= numLines)
+            return nullptr;
+        const auto& v = parsed->lines[(size_t) li].syllables;
+        return si >= 0 && si < (int) v.size() ? &v[(size_t) si] : nullptr;
+    };
+    // Advance past empty lines / line ends. Returns false when
+    // the stream is exhausted (position left at the end).
+    auto normalize = [&] () -> bool
+    {
+        int guard = 0;
+        while (guard++ <= numLines)
+        {
+            if (lineIndex >= numLines)
+                return false;
+            if (syllableIndex
+                < (int) parsed->lines[(size_t) lineIndex].syllables.size())
+                return true;
+            if (parsed->hasBarMarkers && transportKnown && transportPlaying)
+                return false; // section done: wait for the bar head
+            ++lineIndex;
+            syllableIndex = 0;
+        }
+        return false;
+    };
+    auto advanceOne = [&]
+    {
+        ++syllableIndex;
+        normalize();
+    };
+    // Same word across a line break: same line + word index, or
+    // a hyphen continuation ("A-" -> "-ma-zing").
+    auto sameWord = [] (const keisoplug::LyricSyllable& a, int lineA,
+                        const keisoplug::LyricSyllable& b, int lineB)
+    {
+        if (lineA == lineB && a.wordIndex == b.wordIndex)
+            return true;
+        return a.word.endsWithChar ('-') || b.word.startsWithChar ('-');
+    };
+
+    if (! normalize())
+    {
+        // Lyrics exhausted. Extra notes in the same phrase are
+        // melisma; after a >300 ms gap, or in a later bar, the
+        // stream wraps to the first syllable.
+        const bool laterBar = transportKnown
+            && lyricExhaustedBarIndex != -9999
+            && barIndex > lyricExhaustedBarIndex;
+        if (parsed->hasBarMarkers && transportKnown && transportPlaying)
+        {
+            // Section sung out: melisma until the next bar
+            // head aligns to the next section (handled above
+            // on the first note of that bar).
+            dsp.noteOnMelisma (note, velocity);
+            lyricLineIndex.store (lineIndex);
+            lyricSyllableIndex.store (syllableIndex);
+            lyricLastNoteBarIndex = barIndex;
+            lastArticulationSample = now;
+            addHeld();
+            return;
+        }
+        if (gapOver300 || laterBar)
+        {
+            lineIndex = 0;
+            syllableIndex = 0;
+            lyricExhaustedBarIndex = -9999;
+            normalize();
+        }
+        else
+        {
+            if (lyricExhaustedBarIndex == -9999)
+                lyricExhaustedBarIndex = barIndex;
+            dsp.noteOnMelisma (note, velocity);
+            lyricLineIndex.store (lineIndex);
+            lyricSyllableIndex.store (syllableIndex);
+            lastArticulationSample = now;
+            addHeld();
+            return;
+        }
+    }
+
+    // A gap of more than 300 ms since the last note-off skips
+    // the rest of the current word (user rule): the next note
+    // starts the next word even if syllables remain. The word
+    // may continue across a line break (hyphen split).
+    if (gapOver300 && lyricGapSkipArmed.load())
+    {
+        // Previous stream syllable (the one just sung).
+        int prevLine = lineIndex, prevSyl = syllableIndex - 1;
+        while (prevSyl < 0 && prevLine > 0)
+        {
+            --prevLine;
+            prevSyl = (int) parsed->lines[(size_t) prevLine].syllables.size() - 1;
+        }
+        const auto* prev = syllableAt (prevLine, prevSyl);
+        const auto* next = syllableAt (lineIndex, syllableIndex);
+        if (prev != nullptr && next != nullptr
+            && sameWord (*prev, prevLine, *next, lineIndex))
+        {
+            const int wordLine = lineIndex;
+            const auto wordSyl = *next;
+            while (true)
+            {
+                const auto* cur = syllableAt (lineIndex, syllableIndex);
+                if (cur == nullptr
+                    || ! sameWord (wordSyl, wordLine, *cur, lineIndex))
+                    break;
+                advanceOne();
+            }
+            if (! normalize()
+                && ! (parsed->hasBarMarkers && transportKnown
+                      && transportPlaying))
+            {
+                // Skipped past the end: wrap to the first word.
+                lineIndex = 0;
+                syllableIndex = 0;
+                normalize();
+            }
+        }
+    }
+
+    if (syllableAt (lineIndex, syllableIndex) == nullptr)
+    {
+        // At a section end (gap-skip crossed it): melisma
+        // until the bar head aligns to the next section.
+        dsp.noteOnMelisma (note, velocity);
+        lyricLineIndex.store (lineIndex);
+        lyricSyllableIndex.store (syllableIndex);
+        if (transportKnown)
+            lyricLastNoteBarIndex = barIndex;
+        lastArticulationSample = now;
+        addHeld();
+        return;
+    }
+    const auto& syl = parsed->lines[(size_t) lineIndex]
+                          .syllables[(size_t) syllableIndex];
+    keisoplug::PluginDSP::SungSyllable sung;
+    sung.onset = syl.onset;
+    sung.onsetCount = syl.onsetCount;
+    sung.vowel = syl.vowel;
+    sung.coda = syl.coda;
+    sung.codaCount = syl.codaCount;
+    sung.glide = syl.glide;
+    dsp.noteOnSyllable (note, velocity, sung);
+    lyricLineIndex.store (lineIndex);
+    lyricSyllableIndex.store (syllableIndex + 1);
+    lyricGapSkipArmed.store (true);
+    if (transportKnown)
+        lyricLastNoteBarIndex = barIndex;
+    sungSyllableCount.fetch_add (1);
+    lastArticulationSample = now;
+    {
+        juce::String ipa;
+        for (int i = 0; i < syl.onsetCount; ++i)
+            ipa += keisoplug::consonantIPA (syl.onset[(size_t) i]);
+        ipa += keisoplug::vowelIPA (syl.vowel);
+        if (syl.glide == keisoplug::Cons::Y || syl.glide == keisoplug::Cons::W)
+            ipa += keisoplug::consonantIPA (syl.glide);
+        for (int i = 0; i < syl.codaCount; ++i)
+            ipa += keisoplug::consonantIPA (syl.coda[(size_t) i]);
+        const juce::ScopedLock lock (lyricDisplayLock);
+        lastSungWord = syl.word;
+        currentLyricDisplay = "Line " + juce::String (lineIndex + 1)
+                              + ": " + syl.word + "  (" + ipa + ")"
+                              + (syl.unknown ? "  [unknown]" : "");
+    }
+    addHeld();
+}
+
 void ReviChoirENAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     currentSampleRate = sampleRate;
@@ -510,6 +915,18 @@ void ReviChoirENAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
     // first block only records it, because the APVTS values were
     // restored along with the preset index.
     lastPreset = (int) presetParameter->load();
+    heldLyricCount = 0;
+    sampleCounter = 0;
+    lastNoteOffSample = -1;
+    lastArticulationSample = -1000000000;
+    lyricLineIndex.store (0);
+    lyricSyllableIndex.store (0);
+    lyricSyncPending.store (true);
+    lyricGapSkipArmed.store (false);
+    lyricExhaustedBarIndex = -9999;
+    lyricLastNoteBarIndex = -9999;
+    lastTransportPlaying = false;
+    lastTransportPpq = -1.0e18;
     setLatencySamples (dsp.getLatencySamples());
 }
 
@@ -531,7 +948,12 @@ void ReviChoirENAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     dsp.setParams (readChoirParams());
     dsp.applyPendingSelectionChanges();
     if (panicRequested.exchange (false))
+    {
         dsp.panic();
+        heldLyricCount = 0;
+        lastNoteOffSample = -1;
+    }
+    updateTransportForBlock();
 
     const int numSamples = buffer.getNumSamples();
     const int numChannels = buffer.getNumChannels();
@@ -539,6 +961,7 @@ void ReviChoirENAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         return;
 
     int pos = 0;
+    const std::int64_t blockStartSample = sampleCounter;
     auto renderRange = [&] (int from, int to)
     {
         for (int n = from; n < to; ++n)
@@ -559,11 +982,13 @@ void ReviChoirENAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             renderRange (pos, at);
             pos = at;
         }
+        sampleCounter = blockStartSample + at;
         handleMidiMessage (metadata.getMessage());
         // A CC in this block should be audible in this block.
         dsp.setParams (readChoirParams());
     }
     renderRange (pos, numSamples);
+    sampleCounter = blockStartSample + numSamples;
 }
 
 juce::AudioProcessorEditor* ReviChoirENAudioProcessor::createEditor()
@@ -580,6 +1005,10 @@ void ReviChoirENAudioProcessor::getStateInformation (juce::MemoryBlock& dest)
         ab.setProperty ("slotA", keisoplug::snapshotToJSONString (abSlotA), nullptr);
         ab.setProperty ("slotB", keisoplug::snapshotToJSONString (abSlotB), nullptr);
         state.addChild (ab, -1, nullptr);
+        juce::ValueTree lyrics ("LyricsState");
+        lyrics.setProperty ("text", getLyricsText(), nullptr);
+        lyrics.setProperty ("startBar", lyricsStartBar.load(), nullptr);
+        state.addChild (lyrics, -1, nullptr);
         std::unique_ptr<juce::XmlElement> xml (state.createXml());
         copyXmlToBinary (*xml, dest);
     }
@@ -600,6 +1029,14 @@ void ReviChoirENAudioProcessor::setStateInformation (const void* data, int size)
             abSlotA = keisoplug::snapshotFromJSONString (ab.getProperty ("slotA", "").toString());
             abSlotB = keisoplug::snapshotFromJSONString (ab.getProperty ("slotB", "").toString());
             activeABSlot = juce::jlimit (0, 1, (int) ab.getProperty ("activeSlot", 0));
+        }
+        auto lyrics = tree.getChildWithName ("LyricsState");
+        if (lyrics.isValid())
+        {
+            setLyricsText (lyrics.getProperty ("text",
+                                               keisoplug::defaultLyricsText())
+                               .toString());
+            setLyricsStartBar ((int) lyrics.getProperty ("startBar", 1));
         }
         apvts.replaceState (tree);
         lastPreset = -1;

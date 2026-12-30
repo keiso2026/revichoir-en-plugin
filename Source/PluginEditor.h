@@ -3,16 +3,14 @@
 #include "PluginProcessor.h"
 #include <array>
 
-// ReviChoir EN editor (SPEC section 8): dark panel, pale blue
-// accent (same family as the Japanese version, different accent
-// colour so the two are easy to tell apart).
+// ReviChoir EN editor (v1.1.0 lyrics mode): dark panel, pale blue
+// accent. The lyrics text (one line = one bar, 908 x 110) is the
+// main control; sound shaping is preset-first, with the engine
+// buttons and knobs hidden in a closed-by-default Sound panel.
 // Title is the plugin name ONLY (no vendor name, standing rule);
-// version label bottom-right from the project version; no ON
-// checkbox (instrument); Output knob bottom-right; A / ">" copy /
-// B buttons (">" is ASCII on purpose: U+2192 showed as "..." in
-// Studio One; width 28 px). Engine buttons, consonant / vowel
-// buttons and the selected-syllable display share the processor's
-// selection state with the MIDI selectors (last touched wins).
+// version label bottom-right; no ON checkbox (instrument);
+// Output knob bottom-right; A / ">" copy / B buttons (">" is
+// ASCII on purpose: U+2192 showed as "..." in Studio One).
 
 // Preset menu trigger - a plain juce::Button, NOT a ComboBox.
 // Why: re-selecting the currently shown preset must re-apply
@@ -91,6 +89,9 @@ public:
     // the headless tests can drive the exact display path.
     void refreshPresetSelectionDisplay();
     juce::String getDisplayedPresetText() const { return presetBox.getDisplayedText(); }
+    void setSoundPanelOpen (bool open);
+    bool isSoundPanelOpen() const { return soundPanelOpen; }
+    juce::Rectangle<int> getLyricsBounds() const { return lyricsEditor.getBounds(); }
     using PresetMenuPresenter = std::function<void (juce::PopupMenu, std::function<void (int)>)>;
     void setPresetMenuPresenter (PresetMenuPresenter presenter) { presetMenuPresenter = std::move (presenter); }
 private:
@@ -98,7 +99,8 @@ private:
     void setupRotarySlider (juce::Slider& slider, juce::Label& label,
                             const juce::String& name);
     void setupSelectButton (juce::TextButton& button, const juce::String& text);
-    void refreshSelectionButtons();
+    void refreshEngineButtons();
+    void refreshLyricDisplay();
     int currentPresetMenuId();
     void rebuildPresetMenu();
     void saveUserPresetFlow();
@@ -124,13 +126,16 @@ private:
     int presetReferenceId = 0;
     juce::String presetReferenceUserName;
 
-    // Engine + syllable selection.
+    // Lyrics (main control) + current syllable display.
+    juce::Label lyricsCaption, currentLyricLabel, unknownLabel, hintLabel;
+    juce::TextEditor lyricsEditor;
+    juce::Label startBarLabel;
+    juce::TextEditor startBarEditor;
+    juce::TextButton soundToggleButton { "Sound" };
+    bool soundPanelOpen = false;
+    // Engine selection lives inside the Sound panel.
     std::array<juce::TextButton, 3> engineButtons;
-    juce::Label engineCaption, syllableCaption, syllableLabel, hintLabel;
-    juce::Label consonantCaption, vowelCaption;
-    std::array<juce::TextButton, 24> consonantButtons;
-    std::array<juce::TextButton, 12> vowelButtons;
-    juce::TextButton clearButton, breathButton;
+    juce::Label engineCaption;
 
     struct SliderWithLabel { juce::Slider slider; juce::Label label; };
     // Knob row 1 (tone + consonant/coda), signal-flow order.

@@ -3,6 +3,8 @@
 #include <array>
 #include "ParameterSnapshot.h"
 #include "PluginDSP.h"
+#include "Lyrics.h"
+#include <memory>
 
 // ReviChoir EN processor. Instrument (VSTi): no ON checkbox / bypass,
 // no Mix (standing instrument rule). Output is excluded from
@@ -82,20 +84,24 @@ public:
         }
     }
 
-    // Phoneme selection, shared by MIDI selectors and GUI buttons
-    // (SPEC 4: onset queue / coda trigger / y-w glide).
-    void selectConsonant (keisoplug::Cons c) { dsp.selectConsonant (c); }
-    void selectVowel (int v) { dsp.selectVowel (v); }
-    void selectBreath() { dsp.selectBreath(); }
-    void clearSelection() { dsp.clearSelection(); }
-    int getSelectedVowel() const { return dsp.getSelectedVowel(); }
-    int getOnsetQueueCount() const { return dsp.getOnsetQueueCount(); }
-    bool isCodaActive() const { return dsp.isCodaActive(); }
-    bool isBreathPending() const { return dsp.isBreathPending(); }
-    juce::String getOnsetDisplay() const { return dsp.getOnsetDisplay(); }
-    juce::String getCodaDisplay() const { return dsp.getCodaDisplay(); }
-    juce::String getSyllableDisplay() const { return dsp.getSyllableDisplay(); }
+    // Lyrics mode (v1.1.0): keyswitch phoneme input is retired;
+    // melody notes sing syllables from the lyrics text as one
+    // continuous stream (lines are a visual grouping, syllables
+    // carry over bar lines). "Bar 1 = line 1" is only a sync
+    // rule for discontinuous transport jumps. Selector notes
+    // below 48 are ignored.
+    void setLyricsText (const juce::String& text);
+    juce::String getLyricsText() const;
+    void setLyricsStartBar (int bar); // DAW bar of lyrics line 1
+    int getLyricsStartBar() const { return lyricsStartBar.load(); }
+    juce::String getCurrentLyricDisplay() const;
+    juce::StringArray getUnknownLyricWords() const;
     void panic() { panicRequested.store (true); }
+    // Test / offline-render transport override (used only when
+    // the host provides no playhead position).
+    void setTransportOverride (double ppqPosition, int numerator,
+                               int denominator, bool isPlaying);
+    void clearTransportOverride() { transportOverrideSet.store (false); }
 
     // Test introspection (not used by the editor).
     int getDebugArticulationCount() const { return dsp.getArticulationCount(); }
@@ -103,8 +109,16 @@ public:
     int getDebugActiveGrainCount() const { return dsp.getActiveGrainCount(); }
     std::uint64_t getDebugGrainLaunchCount() const { return dsp.getGrainLaunchCount(); }
     int getDebugOnsetQueueCount() const { return dsp.getOnsetQueueCount(); }
+    int getDebugLyricLine() const { return lyricLineIndex.load(); }
+    int getDebugLyricSyllableIndex() const { return lyricSyllableIndex.load(); }
+    juce::String getDebugLastSungWord() const;
+    int getDebugSungSyllableCount() const { return sungSyllableCount.load(); }
+    int getDebugPendingCodaCount() const { return dsp.getPendingCodaCount(); }
     bool getDebugCodaActive() const { return dsp.isCodaActive(); }
     float getDebugLastOnsetDurationSec() const { return dsp.getLastOnsetDurationSec(); }
+    std::int64_t getDebugLastSyllableArticulationSample() const
+    { return dsp.getLastSyllableArticulationSample(); }
+    std::int64_t getDebugDspSampleCount() const { return dsp.getSampleCount(); }
     float getDebugLastCodaDurationSec() const { return dsp.getLastCodaDurationSec(); }
     float getDebugFormantFreq (int i) const { return dsp.getFormantFreq (i); }
     float getDebugFormantTarget (int i) const { return dsp.getFormantTarget (i); }
@@ -139,6 +153,9 @@ private:
     void setParameterValue (const char* parameterID, float plainValue);
     keisoplug::ChoirParams readChoirParams();
     void handleMidiMessage (const juce::MidiMessage& msg);
+    void handleLyricNoteOn (int note, float velocity);
+    void updateTransportForBlock();
+    std::shared_ptr<const keisoplug::ParsedLyrics> parsedLyricsSnapshot() const;
 
     juce::AudioProcessorValueTreeState apvts;
     std::atomic<float>* presetParameter = nullptr;
@@ -151,6 +168,44 @@ private:
     juce::String currentUserPresetName;
     std::atomic<int> presetDisplayVersion { 0 };
     double currentSampleRate = 44100.0;
+    // Lyrics state. Text/parsed form are message-thread owned;
+    // the audio thread copies the shared_ptr under a brief lock
+    // on note-on only.
+    mutable juce::CriticalSection lyricsLock;
+    juce::String lyricsText;
+    std::shared_ptr<const keisoplug::ParsedLyrics> parsedLyrics;
+    std::atomic<int> lyricsStartBar { 1 }; // DAW bar 1 = line 1
+    // Assignment state (audio thread).
+    std::atomic<int> lyricLineIndex { 0 };
+    std::atomic<int> lyricSyllableIndex { 0 };
+    std::atomic<int> sungSyllableCount { 0 };
+    // Carry-over stream state: a pending sync re-anchors the
+    // stream to the current bar's line head at the next note;
+    // continuous playback never resets it. Gap-skip is armed
+    // only after a syllable was actually sung (not after sync).
+    std::atomic<bool> lyricSyncPending { true };
+    std::atomic<bool> lyricGapSkipArmed { false };
+    int lyricExhaustedBarIndex = -9999;
+    int lyricLastNoteBarIndex = -9999;
+    mutable juce::CriticalSection lyricDisplayLock;
+    juce::String currentLyricDisplay;
+    juce::String lastSungWord;
+    int heldLyricNotes[32] = {};
+    int heldLyricCount = 0;
+    std::int64_t sampleCounter = 0;
+    std::int64_t lastNoteOffSample = -1;
+    std::int64_t lastArticulationSample = -1000000000;
+    bool transportKnown = false;
+    double transportPpq = 0.0;
+    double transportBeatsPerBar = 4.0;
+    bool transportPlaying = false;
+    bool lastTransportPlaying = false;
+    double lastTransportPpq = -1.0e18;
+    std::atomic<bool> transportOverrideSet { false };
+    std::atomic<double> transportOverridePpq { 0.0 };
+    std::atomic<int> transportOverrideNumerator { 4 };
+    std::atomic<int> transportOverrideDenominator { 4 };
+    std::atomic<bool> transportOverridePlaying { false };
     keisoplug::PluginDSP dsp;
     // Cached parameter pointers (v1.0.3): readChoirParams() runs
     // per block and per MIDI event, and CC handling per CC event;

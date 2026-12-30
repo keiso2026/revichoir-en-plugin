@@ -156,6 +156,16 @@ public:
     {
         return segmentDuration (cons, coda);
     }
+    // Burst / affricate-frication length and fitted cluster
+    // segment lengths (v1.0.1 clarity work). Exposed for tests.
+    static float burstLength (Cons cons, bool coda)
+    {
+        return consonantBurstDuration (cons, coda);
+    }
+    static float fittedClusterSegment (Cons a, Cons b, Cons c, int index)
+    {
+        return clusterSegmentDuration (a, b, c, index);
+    }
 
     void prepare (double newSampleRate, int /*maxBlockSize*/)
     {
@@ -195,6 +205,15 @@ public:
         codaExtension = false;
         breathPending = false;
         glideCons = Cons::None;
+        pendingCodaCount = 0;
+        glidePending = Cons::None;
+        codaDue = false;
+        pendingArticulation = {};
+        pendingChordCount = 0;
+        codaCompressScale = 1.0f;
+        codaAgeSamples = 0;
+        sampleCount = 0;
+        lastSyllableArticulationSample = -1;
         seqCount = 0;
         seqIndex = 0;
         gains = {};
@@ -354,6 +373,12 @@ public:
         codaExtension = false;
         breathPending = false;
         glideCons = Cons::None;
+        pendingCodaCount = 0;
+        glidePending = Cons::None;
+        codaDue = false;
+        pendingArticulation = {};
+        pendingChordCount = 0;
+        codaCompressScale = 1.0f;
         seqCount = 0;
         seqIndex = 0;
         gains = {};
@@ -425,20 +450,144 @@ public:
         pushHeld (note);
     }
 
+    // --- Lyrics mode (v1.1.0): one syllable per melody note ---
+    // The processor assigns syllables; the DSP articulates the
+    // onset cluster, sustains the vowel (with an optional y/w
+    // glide), and sings the coda when the note ends, when the
+    // next syllable overlaps, or after a long hold (0.85 s), so
+    // word-final consonants are heard without knowing the note
+    // length in advance. If the next syllable arrives while a
+    // coda is sounding, the remaining coda is time-compressed
+    // into at most ~60 ms (burst preserved) so the next onset
+    // is not pushed late by the full coda length.
+    struct SungSyllable
+    {
+        std::array<Cons, 3> onset {};
+        int onsetCount = 0;
+        int vowel = 5;
+        std::array<Cons, 3> coda {};
+        int codaCount = 0;
+        Cons glide = Cons::None;
+    };
+    void noteOnSyllable (int note, float velocity, const SungSyllable& syl)
+    {
+        if (codaActive || pendingArticulation.valid)
+        {
+            queuePendingArticulation (note, velocity, syl, false);
+            return;
+        }
+        if (pendingCodaCount > 0 && heldCount > 0 && stage == Stage::Vowel)
+        {
+            // Overlapping next syllable: sing the previous coda
+            // first, then articulate this syllable.
+            triggerPendingCoda();
+            queuePendingArticulation (note, velocity, syl, false);
+            return;
+        }
+        articulateSyllable (note, velocity, syl);
+    }
+    void noteOnMelisma (int note, float velocity)
+    {
+        if (codaActive || pendingArticulation.valid)
+        {
+            queuePendingArticulation (note, velocity, SungSyllable {}, true);
+            return;
+        }
+        if (heldCount > 0 && stage == Stage::Vowel && ! codaActive)
+        {
+            // Extend the current vowel: single note glides in
+            // pitch, extra notes join as a chord. The pending
+            // coda stays for the end of the melisma.
+            syllableAgeSamples = 0;
+            if (heldCount == 1)
+            {
+                if (auto* v = findHeldVoice (heldNotes[0]))
+                {
+                    removeHeld (heldNotes[0]);
+                    v->note = note;
+                    v->targetNote = (float) note;
+                    v->velGain = velocityGainFor (velocity);
+                    v->envTarget = v->velGain;
+                    pushHeld (note);
+                    return;
+                }
+            }
+            startVoice (note, velocity);
+            pushHeld (note);
+            return;
+        }
+        // Fresh melisma after silence: plain vowel, no onset.
+        SungSyllable syl;
+        syl.vowel = selectedVowel.load();
+        articulateSyllable (note, velocity, syl);
+    }
+    // Chord addition: same syllable, no re-articulation.
+    void joinNote (int note, float velocity)
+    {
+        if (pendingArticulation.valid)
+        {
+            if (pendingChordCount < (int) pendingChordNotes.size())
+            {
+                pendingChordNotes[(size_t) pendingChordCount] = note;
+                pendingChordVels[(size_t) pendingChordCount] = velocity;
+                ++pendingChordCount;
+            }
+            return;
+        }
+        if (heldCount > 0 && stage != Stage::Idle && stage != Stage::Release)
+        {
+            startVoice (note, velocity);
+            pushHeld (note);
+            return;
+        }
+        noteOnMelisma (note, velocity);
+    }
+    int getPendingCodaCount() const { return pendingCodaCount; }
+    bool hasPendingArticulation() const { return pendingArticulation.valid; }
+
+
     void noteOff (int note)
     {
+        if (pendingArticulation.valid && note == pendingArticulation.note)
+        {
+            pendingArticulation.released = true;
+            return;
+        }
+        for (int i = 0; i < pendingChordCount; ++i)
+            if (pendingChordNotes[(size_t) i] == note)
+            {
+                for (int j = i + 1; j < pendingChordCount; ++j)
+                {
+                    pendingChordNotes[(size_t) j - 1] = pendingChordNotes[(size_t) j];
+                    pendingChordVels[(size_t) j - 1] = pendingChordVels[(size_t) j];
+                }
+                --pendingChordCount;
+                return;
+            }
         removeHeld (note);
         if (heldCount > 0)
         {
             releaseVoiceForNote (note);
             return;
         }
-        // Last note released. If a coda is sounding, let it finish
+        // Last note released: sing the pending coda now
+        // (lyrics mode), or let a sounding coda finish
         // (SPEC 4.2: extension capped at about 400 ms by the coda
         // cluster compression) instead of cutting it off.
         if (codaActive)
         {
             codaExtension = true;
+            return;
+        }
+        if (pendingCodaCount > 0)
+        {
+            if (stage == Stage::Vowel)
+            {
+                triggerPendingCoda();
+                codaExtension = true;
+            }
+            else
+                codaDue = true; // still in the onset: coda after vowel
             return;
         }
         releaseVoiceForNote (note);
@@ -460,6 +609,9 @@ public:
 
     // --- Debug / test introspection (not used by the processor) ---
     int getArticulationCount() const { return articulationCount; }
+    std::int64_t getSampleCount() const { return sampleCount; }
+    std::int64_t getLastSyllableArticulationSample() const
+    { return lastSyllableArticulationSample; }
     int getActiveVoiceCount() const
     {
         int n = 0;
@@ -488,6 +640,7 @@ public:
 
     void processSampleStereo (float& outL, float& outR)
     {
+        ++sampleCount;
         const float sr = (float) sampleRate;
         // Parameter smoothing (~5 ms one-pole, cached coefficient).
         const float pc = coeffParam;
@@ -513,6 +666,8 @@ public:
             advanceStage();
         if (codaWindowSamplesLeft > 0)
             --codaWindowSamplesLeft;
+        if (codaActive)
+            ++codaAgeSamples;
         if (diphthongTimerSamples > 0 && --diphthongTimerSamples == 0
             && stage == Stage::Vowel)
         {
@@ -522,6 +677,29 @@ public:
             diphthongGlideStarted = true;
             formantTau = 0.070f;
             updateVowelTarget();
+        }
+
+        // Lyrics-mode syllable timers: glide during the vowel,
+        // coda after a long hold or when due (note already off).
+        ++syllableAgeSamples;
+        if (stage == Stage::Vowel)
+        {
+            ++vowelAgeSamples;
+            if (glidePending == Cons::Y || glidePending == Cons::W)
+            {
+                if (vowelAgeSamples > (int) (0.18 * sampleRate))
+                {
+                    glideCons = glidePending;
+                    glidePending = Cons::None;
+                    formantTau = 0.030f;
+                    updateVowelTarget();
+                }
+            }
+            if (pendingCodaCount > 0 && ! codaActive
+                && ((codaDue && vowelAgeSamples > (int) (0.08 * sampleRate))
+                    || (heldCount > 0
+                        && syllableAgeSamples > (int) (0.85 * sampleRate))))
+                triggerPendingCoda();
         }
 
         // Gain smoothing (~3 ms, cached coefficient).
@@ -772,10 +950,18 @@ public:
         noiseOut += noiseForm * gains.noiseForm * 0.55f;
         noiseOut *= globalEnv;
 
-        float l = (mixL + noiseOut) * expression;
-        float r = (mixR + noiseOut) * expression;
-        l = 0.95f * std::tanh (l / 0.95f) * smOutputGain;
-        r = 0.95f * std::tanh (r / 0.95f) * smOutputGain;
+        // Internal master trim (-5.2 dB, not a preset value):
+        // lyrics mode sustains the vowel to note-off and codas
+        // overlap the next syllable, which measured peak ~0.95 /
+        // RMS ~0.41 on the sample song at the old trim.
+        constexpr float masterTrim = 0.55f;
+        float l = (mixL + noiseOut) * expression * masterTrim;
+        float r = (mixR + noiseOut) * expression * masterTrim;
+        // Soft-clip ceiling 0.85 (was 0.95): with the trim
+        // above the sample song peaks at the ceiling, so keep
+        // clear headroom instead of riding 0.95.
+        l = 0.85f * std::tanh (l / 0.85f) * smOutputGain;
+        r = 0.85f * std::tanh (r / 0.85f) * smOutputGain;
         if (! std::isfinite (l) || ! std::isfinite (r))
         {
             panic();
@@ -844,10 +1030,15 @@ private:
 
     void setupFixedFilters()
     {
-        setButterworth (noiseHp, 1, 4500.0f, 0.7071f, sampleRate);
-        setBandpassEdges (noiseSh, 2600.0f, 6800.0f, sampleRate);
-        setBandpassEdges (noiseMid, 1100.0f, 3000.0f, sampleRate);
-        setBandpassEdges (noiseLow, 350.0f, 1300.0f, sampleRate);
+        // v1.0.1 consonant clarity: the high band used to be a
+        // highpass running to Nyquist, which pushed fricative
+        // spectral centroids above 10 kHz and blurred s/sh/th/f
+        // together. All four colour bands are now bandpasses
+        // with separated centres (s ~6.5 kHz, sh ~3.2 kHz).
+        setBandpassEdges (noiseHp, 4500.0f, 9500.0f, sampleRate);
+        setBandpassEdges (noiseSh, 1500.0f, 3500.0f, sampleRate);
+        setBandpassEdges (noiseMid, 900.0f, 2800.0f, sampleRate);
+        setBandpassEdges (noiseLow, 300.0f, 1200.0f, sampleRate);
         for (auto& f : noiseFormFilters)
             f.lastFreq = -1.0f;
     }
@@ -909,8 +1100,8 @@ private:
             case Cons::M:                 f1 = 280; f2 = 1000; break;
             case Cons::N:                 f1 = 280; f2 = 1600; break;
             case Cons::NG:                f1 = 280; f2 = 1100; break;
-            case Cons::L:                 f1 = 350; f2 = 1200; break;
-            case Cons::R:                 f1 = 350; f2 = 1300; break;
+            case Cons::L:                 f1 = 350; f2 = 1350; break;
+            case Cons::R:                 f1 = 350; f2 = 1100; break;
             case Cons::W:                 f1 = 300; f2 = 600;  break;
             case Cons::Y:                 f1 = 270; f2 = 2300; break;
             default:                      f1 = 400; f2 = 1400; break;
@@ -940,34 +1131,91 @@ private:
     // cluster compression (SPEC 5).
     static float segmentDuration (Cons cons, bool coda)
     {
+        // v1.0.1: longer closures / frication so word-initial
+        // and word-final consonants survive as cues (Gemini
+        // blind check 2026-12-30: sh/th/dh/ch/j onsets and
+        // t/b/ng codas were mostly lost at v1.0.0 lengths).
         if (isVoicelessStop (cons) || isVoicedStop (cons))
-            return (cons == Cons::K || cons == Cons::G) ? 0.083f : 0.075f;
+            return coda ? 0.110f
+                        : (cons == Cons::K || cons == Cons::G) ? 0.095f : 0.090f;
         if (isAffricate (cons))
-            return coda ? 0.110f : 0.125f;
+            return coda ? 0.140f : 0.155f;
         if (cons == Cons::TH || cons == Cons::DH)
-            return coda ? 0.110f : 0.130f; // weak frication: longer
+            return coda ? 0.130f : 0.155f; // weak frication: longest
         if (cons == Cons::S || cons == Cons::Z
             || cons == Cons::SH || cons == Cons::ZH)
-            return coda ? 0.100f : 0.115f;
+            return coda ? 0.115f : 0.135f;
         if (cons == Cons::F || cons == Cons::V)
-            return 0.100f;
+            return coda ? 0.110f : 0.120f;
         if (cons == Cons::H)
             return 0.110f;
         if (isNasal (cons))
-            return coda ? 0.100f : 0.075f;
+            return coda ? 0.115f : 0.080f;
         if (cons == Cons::L || cons == Cons::R)
-            return coda ? 0.090f : 0.065f;
+            return coda ? 0.105f : 0.085f;
         if (cons == Cons::W || cons == Cons::Y)
             return coda ? 0.070f : 0.060f;
         return 0.0f;
     }
     static float burstDuration (Cons cons, bool coda)
     {
+        // v1.0.1: affricate frication 80/70 ms (was 55/50);
+        // stop bursts longer and no longer near-inaudible in
+        // coda position (was 14-18 ms there).
         if (isAffricate (cons))
-            return coda ? 0.050f : 0.055f;
-        if (cons == Cons::K || cons == Cons::G)
-            return coda ? 0.018f : 0.030f; // weaker release in coda
-        return coda ? 0.014f : 0.022f;
+            return coda ? 0.070f : 0.080f;
+        if (isVoicedStop (cons))
+            return coda ? 0.024f : 0.020f; // small but audible release
+        if (cons == Cons::K)
+            return coda ? 0.030f : 0.040f;
+        return coda ? 0.028f : 0.032f;
+    }
+
+    // Minimum segment length inside a compressed cluster
+    // (v1.0.1): fricatives keep enough noise to be identified,
+    // stops keep a closure + burst, glides stay short.
+    static float segmentFloor (Cons cons)
+    {
+        if (isAffricate (cons)) return 0.095f;
+        if (isFricative (cons)) return 0.070f;
+        if (isVoicelessStop (cons) || isVoicedStop (cons)) return 0.055f;
+        if (isNasal (cons)) return 0.055f;
+        return 0.045f; // l / r / w / y
+    }
+    // Fit the queued onset into capSec: floors first, then the
+    // remaining time shared in proportion to the excess over
+    // each floor. Single consonants keep their full length.
+    void computeSeqDurations (bool coda, float capSec)
+    {
+        float total = 0.0f, floorTotal = 0.0f;
+        for (int i = 0; i < seqCount; ++i)
+        {
+            seqDur[(size_t) i] = segmentDuration (seqCons[(size_t) i], coda);
+            total += seqDur[(size_t) i];
+            floorTotal += segmentFloor (seqCons[(size_t) i]);
+        }
+        if (total <= capSec || seqCount <= 1)
+            return;
+        const float spare = juce::jmax (0.0f, capSec - floorTotal);
+        const float excess = juce::jmax (0.001f, total - floorTotal);
+        for (int i = 0; i < seqCount; ++i)
+        {
+            const float fl = segmentFloor (seqCons[(size_t) i]);
+            seqDur[(size_t) i] = fl + spare * (seqDur[(size_t) i] - fl) / excess;
+        }
+    }
+    // Exposed for tests: fitted cluster segment durations.
+    static float clusterSegmentDuration (Cons a, Cons b, Cons c, int index)
+    {
+        PluginDSP d;
+        d.seqCount = 3;
+        d.seqCons = { a, b, c };
+        d.computeSeqDurations (false, 0.180f);
+        return d.seqDur[(size_t) juce::jlimit (0, 2, index)];
+    }
+    static float consonantBurstDuration (Cons cons, bool coda)
+    {
+        return burstDuration (cons, coda);
     }
 
     static float brightnessMult (int formantIndex, float brightness)
@@ -1352,9 +1600,16 @@ private:
             for (int i = 0; i < seqCount; ++i)
             {
                 if (seqCons[(size_t) i] == Cons::R)
-                    formantTarget[2] = juce::jmin (formantTarget[2], 1700.0f);
+                    formantTarget[2] = juce::jmin (formantTarget[2], 1500.0f);
                 if (seqCons[(size_t) i] == Cons::L)
-                    formantTarget[1] = juce::jmin (formantTarget[1], 800.0f);
+                    formantTarget[1] = juce::jmin (formantTarget[1], 750.0f);
+                if (seqCons[(size_t) i] == Cons::NG)
+                {
+                    // Velar pinch: F2/F3 converge before ng so it
+                    // does not read as m/n (sing -> seem at v1.0.0).
+                    formantTarget[1] = juce::jmax (formantTarget[1], 1850.0f);
+                    formantTarget[2] = juce::jmin (formantTarget[2], 2250.0f);
+                }
             }
         }
     }
@@ -1390,15 +1645,23 @@ private:
             enterStage (Stage::Vowel, 0.0f);
             return;
         }
-        // Cluster compression (SPEC 4.1): the whole onset fits in
-        // about 180 ms at Consonant Time 100%.
+        // Cluster compression (SPEC 4.1): the whole onset fits
+        // in about 180 ms at Consonant Time 100%, but v1.0.1
+        // gives each segment a floor so the first consonant of
+        // str-/spr- is not compressed away (it vanished in the
+        // Gemini check). Floors sum below 180 ms for any
+        // 3-consonant cluster, so the cap still holds.
         float total = 0.0f;
         for (int i = 0; i < seqCount; ++i)
             total += segmentDuration (seqCons[(size_t) i], false);
-        seqScale = total > 0.180f ? 0.180f / total : 1.0f;
+        seqScale = 1.0f;
+        computeSeqDurations (false, 0.180f);
         const float timeScale = juce::jlimit (0.5f, 2.0f,
                                               params.consonantTimePct * 0.01f);
-        lastOnsetDurationSec = total * seqScale * timeScale;
+        float fitted = 0.0f;
+        for (int i = 0; i < seqCount; ++i)
+            fitted += seqDur[(size_t) i];
+        lastOnsetDurationSec = fitted * timeScale;
         seqIndex = 0;
         enterSegment();
     }
@@ -1407,6 +1670,8 @@ private:
     {
         seqIsCoda = true;
         codaActive = true;
+        codaCompressScale = 1.0f;
+        codaAgeSamples = 0;
         codaExtension = false;
         seqCount = 1;
         seqCons[0] = first;
@@ -1423,6 +1688,7 @@ private:
         // does), so seqScale stays 1 and additions are capped in
         // enterSegment() by remaining time.
         seqScale = total > 0.400f ? 0.400f / total : 1.0f;
+        seqDur[0] = total * seqScale;
         lastCodaDurationSec = total * seqScale;
         codaElapsedSec = 0.0f;
         seqIndex = 0;
@@ -1432,23 +1698,38 @@ private:
     void enterSegment()
     {
         currentCons = seqCons[(size_t) seqIndex];
-        float dur = segmentDuration (currentCons, seqIsCoda) * seqScale;
+        float dur;
         if (! seqIsCoda)
-            dur *= juce::jlimit (0.5f, 2.0f, params.consonantTimePct * 0.01f);
+        {
+            dur = seqDur[(size_t) seqIndex]
+                * juce::jlimit (0.5f, 2.0f, params.consonantTimePct * 0.01f);
+        }
         else
         {
+            dur = segmentDuration (currentCons, true);
             // Keep the whole coda within about 400 ms (SPEC 4.2),
-            // including consonants appended inside the window.
-            dur = juce::jmin (dur, juce::jmax (0.020f, 0.400f - codaElapsedSec));
+            // including consonants appended inside the window,
+            // but keep a per-segment floor so a late cluster
+            // element is not squeezed to nothing.
+            const float remaining = 0.400f - codaElapsedSec;
+            dur = juce::jmin (dur, juce::jmax (segmentFloor (currentCons),
+                                               remaining));
+            if (codaCompressScale < 1.0f)
+                dur *= codaCompressScale;
             codaElapsedSec += dur;
+            lastCodaDurationSec = codaElapsedSec;
         }
         if (isVoicelessStop (currentCons) || isVoicedStop (currentCons)
             || isAffricate (currentCons))
         {
-            const float burst = burstDuration (currentCons, seqIsCoda) * seqScale
-                * (seqIsCoda ? 1.0f
+            // Burst keeps its full length inside a cluster; the
+            // closure absorbs the compression (min 25 ms).
+            const float burst = burstDuration (currentCons, seqIsCoda)
+                * (seqIsCoda ? codaCompressScale
                              : juce::jlimit (0.5f, 2.0f, params.consonantTimePct * 0.01f));
-            enterStage (Stage::Closure, juce::jmax (0.010f, dur - burst));
+            enterStage (Stage::Closure,
+                        juce::jmax (codaCompressScale < 1.0f ? 0.008f : 0.025f,
+                                    dur - burst));
         }
         else if (isFricative (currentCons))
             enterStage (Stage::Frication, dur);
@@ -1477,12 +1758,146 @@ private:
     void finishCoda()
     {
         codaActive = false;
+        codaCompressScale = 1.0f;
         codaExtension = false;
+        if (pendingArticulation.valid)
+        {
+            const auto pending = pendingArticulation;
+            pendingArticulation = {};
+            const int chordCount = pendingChordCount;
+            const auto chordNotes = pendingChordNotes;
+            const auto chordVels = pendingChordVels;
+            pendingChordCount = 0;
+            if (pending.melisma)
+            {
+                SungSyllable syl;
+                syl.vowel = selectedVowel.load();
+                articulateSyllable (pending.note, pending.velocity, syl);
+            }
+            else
+                articulateSyllable (pending.note, pending.velocity, pending.syllable);
+            for (int i = 0; i < chordCount; ++i)
+            {
+                startVoice (chordNotes[(size_t) i], chordVels[(size_t) i]);
+                pushHeld (chordNotes[(size_t) i]);
+            }
+            if (pending.released)
+            {
+                // Short queued note: coda right after the vowel,
+                // and the note no longer counts as held (else
+                // finishCoda would resume the vowel forever).
+                removeHeld (pending.note);
+                codaDue = true;
+            }
+            return;
+        }
+        if (heldCount > 0)
+        {
+            // Long hold: coda sung, vowel sustains again.
+            enterStage (Stage::Vowel, 0.0f);
+            return;
+        }
         stage = Stage::Release;
         stageTotalSamples = stageSamplesLeft = (int) (0.25 * sampleRate);
         gainTargets = {};
         gainTargets.gate = 1.0f;
         releaseAllVoices();
+    }
+
+    void articulateSyllable (int note, float velocity, const SungSyllable& syl)
+    {
+        lastSyllableArticulationSample = sampleCount;
+        if (heldCount > 0)
+            releaseAllVoices();
+        heldCount = 0;
+        codaActive = false;
+        codaExtension = false;
+        codaDue = false;
+        breathPending = false;
+        onsetQueueCount = 0;
+        for (int i = 0; i < syl.onsetCount; ++i)
+            queueOnset (syl.onset[(size_t) i]);
+        selectedVowel.store (juce::jlimit (0, 11, syl.vowel));
+        vowelMorphPending.store (false);
+        pendingCoda = syl.coda;
+        pendingCodaCount = syl.codaCount;
+        glidePending = syl.glide;
+        syllableAgeSamples = 0;
+        vowelAgeSamples = 0;
+        articulateOnset();
+        startVoice (note, velocity);
+        pushHeld (note);
+    }
+    void queuePendingArticulation (int note, float velocity,
+                                   const SungSyllable& syl, bool melisma)
+    {
+        if (pendingArticulation.valid)
+        {
+            // Only one queued syllable; further notes join it.
+            joinNote (note, velocity);
+            return;
+        }
+        pendingArticulation.valid = true;
+        pendingArticulation.melisma = melisma;
+        pendingArticulation.released = false;
+        pendingArticulation.note = note;
+        pendingArticulation.velocity = velocity;
+        pendingArticulation.syllable = syl;
+        compressCodaForPending();
+    }
+    // The next syllable's onset must not wait for a full coda
+    // (110-260 ms measured delay): time-compress the remaining
+    // coda into at most ~60 ms, preserving its burst, so the
+    // coda cue is heard overlapped/shortened instead of pushing
+    // the next onset late.
+    void compressCodaForPending()
+    {
+        if (! codaActive || codaCompressScale < 1.0f)
+            return;
+        float remainingSec = sampleRate > 0.0
+            ? (float) stageSamplesLeft / (float) sampleRate : 0.0f;
+        // A stop/affricate still in closure owes its burst too.
+        if (stage == Stage::Closure)
+            remainingSec += burstDuration (currentCons, true);
+        for (int i = seqIndex + 1; i < seqCount; ++i)
+            remainingSec += segmentDuration (seqCons[(size_t) i], true);
+        // Cap the total coda (already-heard part + remaining)
+        // at ~60 ms, so a coda started at note-off 50 ms ago
+        // only owes a short tail to the next onset.
+        const float ageSec = sampleRate > 0.0
+            ? (float) codaAgeSamples / (float) sampleRate : 0.0f;
+        const float capSec = juce::jlimit (0.015f, 0.060f,
+                                           0.060f - ageSec);
+        if (remainingSec <= capSec)
+            return;
+        codaCompressScale = juce::jmax (0.20f, capSec / remainingSec);
+        stageSamplesLeft = juce::jmax (
+            (int) (0.005 * sampleRate),
+            (int) std::lround (stageSamplesLeft * codaCompressScale));
+    }
+    void triggerPendingCoda()
+    {
+        if (pendingCodaCount <= 0 || codaActive)
+            return;
+        if (glidePending == Cons::Y || glidePending == Cons::W)
+        {
+            glideCons = glidePending;
+            glidePending = Cons::None;
+            updateVowelTarget();
+        }
+        const auto coda = pendingCoda;
+        const int count = pendingCodaCount;
+        pendingCodaCount = 0;
+        codaDue = false;
+        startCoda (coda[0]);
+        for (int i = 1; i < count && seqCount < 3; ++i)
+        {
+            seqCons[(size_t) seqCount] = coda[(size_t) i];
+            lastCodaCons[(size_t) seqCount] = coda[(size_t) i];
+            ++seqCount;
+            lastCodaCount = seqCount;
+        }
+        codaWindowSamplesLeft = 0;
     }
 
     void advanceStage()
@@ -1492,8 +1907,8 @@ private:
             case Stage::Closure:
                 enterStage (isAffricate (currentCons) ? Stage::FricationBurst
                                                       : Stage::Burst,
-                            burstDuration (currentCons, seqIsCoda) * seqScale
-                            * (seqIsCoda ? 1.0f
+                            burstDuration (currentCons, seqIsCoda)
+                            * (seqIsCoda ? codaCompressScale
                                          : juce::jlimit (0.5f, 2.0f,
                                                          params.consonantTimePct * 0.01f)));
                 break;
@@ -1534,9 +1949,11 @@ private:
             case Stage::Closure:
                 if (voicedClosure)
                 {
-                    gainTargets.voice = (seqIsCoda ? 0.35f : 0.45f) * cg;
-                    gainTargets.nasal = 0.5f;
-                    gainTargets.gate = 0.30f; // low voicing bar only
+                    // Voicing bar without much nasal colour:
+                    // v1.0.0's nasal 0.5 made cab read as can.
+                    gainTargets.voice = (seqIsCoda ? 0.30f : 0.50f) * cg;
+                    gainTargets.nasal = 0.05f;
+                    gainTargets.gate = 0.35f; // low voicing bar only
                 }
                 else
                 {
@@ -1549,32 +1966,39 @@ private:
             case Stage::Burst:
             case Stage::FricationBurst:
             {
-                const float amp = (voicedClosure ? 0.45f : 0.85f) * cg;
+                // v1.0.1: bursts were 10-20 dB under the vowel
+                // in RMS terms; raise them and give p/b a mid
+                // component (low-only read as f/n).
+                const float amp = (voicedClosure ? 0.65f : 1.10f) * cg;
                 switch (currentCons)
                 {
                     case Cons::K:
-                        gainTargets.mid = 1.60f * cg;
-                        gainTargets.hp = 0.80f * cg;
+                        gainTargets.mid = 1.90f * cg;
+                        gainTargets.hp = 0.90f * cg;
                         break;
                     case Cons::G:
-                        gainTargets.mid = 0.95f * cg;
-                        gainTargets.hp = 0.40f * cg;
+                        gainTargets.mid = 1.20f * cg;
+                        gainTargets.hp = 0.50f * cg;
                         break;
-                    case Cons::T: case Cons::D:
-                        gainTargets.hp = amp; break;
-                    case Cons::P: case Cons::B:
-                        gainTargets.low = amp; break;
+                    case Cons::T:
+                        gainTargets.hp = amp; gainTargets.sh = 0.30f * cg; break;
+                    case Cons::D:
+                        gainTargets.hp = amp; gainTargets.sh = 0.20f * cg; break;
+                    case Cons::P:
+                        gainTargets.low = amp; gainTargets.mid = 0.45f * cg; break;
+                    case Cons::B:
+                        gainTargets.low = 1.45f * cg; gainTargets.mid = 0.70f * cg; break;
                     case Cons::CH:
-                        gainTargets.sh = amp; gainTargets.hp = 0.35f * cg; break;
+                        gainTargets.sh = 1.35f * cg; gainTargets.mid = 0.25f * cg; break;
                     case Cons::J:
-                        gainTargets.sh = 0.55f * cg; gainTargets.hp = 0.20f * cg;
-                        gainTargets.voice = 0.40f;
+                        gainTargets.sh = 0.85f * cg; gainTargets.mid = 0.15f * cg;
+                        gainTargets.voice = 0.45f;
                         setFormantCurrent (locus1, locus2, vf);
                         formantTarget[0] = locus1; formantTarget[1] = locus2;
                         break;
                     default: break;
                 }
-                burstDecayCoeff = std::pow (0.35f,
+                burstDecayCoeff = std::pow (isAffricate (currentCons) ? 0.55f : 0.30f,
                     1.0f / (float) juce::jmax (1, stageTotalSamples));
                 break;
             }
@@ -1588,29 +2012,35 @@ private:
                 };
                 switch (currentCons)
                 {
+                    // v1.0.1 band separation: s/z live in the
+                    // high band only, sh/zh in the sh band only,
+                    // f/v/th/dh are flatter (high + mid) and
+                    // exaggerated, th most of all (thin -> tin
+                    // and fan -> than at v1.0.0).
                     case Cons::S:
-                        gainTargets.hp = 0.95f * cg; gainTargets.sh = 0.35f * cg; break;
+                        gainTargets.hp = 1.30f * cg; gainTargets.sh = 0.08f * cg; break;
                     case Cons::Z:
-                        gainTargets.hp = 0.60f * cg; voicedFric (0.45f); break;
+                        gainTargets.hp = 0.80f * cg; gainTargets.sh = 0.05f * cg;
+                        voicedFric (0.42f); break;
                     case Cons::SH:
-                        gainTargets.sh = 1.00f * cg; gainTargets.hp = 0.30f * cg; break;
+                        gainTargets.sh = 1.45f * cg; gainTargets.mid = 0.30f * cg;
+                        gainTargets.hp = 0.04f * cg; break;
                     case Cons::ZH:
-                        gainTargets.sh = 0.60f * cg; voicedFric (0.45f); break;
+                        gainTargets.sh = 0.85f * cg; gainTargets.mid = 0.12f * cg;
+                        voicedFric (0.42f); break;
                     case Cons::F:
-                        gainTargets.mid = 0.55f * cg; gainTargets.hp = 0.25f * cg; break;
+                        gainTargets.hp = 0.55f * cg; gainTargets.mid = 0.60f * cg; break;
                     case Cons::V:
-                        gainTargets.mid = 0.40f * cg; gainTargets.hp = 0.15f * cg;
-                        voicedFric (0.45f); break;
+                        gainTargets.hp = 0.42f * cg; gainTargets.mid = 0.28f * cg;
+                        voicedFric (0.48f); break;
                     case Cons::TH:
-                        // Weak frication in real speech; exaggerated
-                        // a little so thin/this can be told apart.
-                        gainTargets.hp = 0.55f * cg; gainTargets.sh = 0.25f * cg;
-                        gainTargets.mid = 0.20f * cg; break;
+                        gainTargets.hp = 1.00f * cg; gainTargets.mid = 0.30f * cg;
+                        gainTargets.sh = 0.08f * cg; break;
                     case Cons::DH:
-                        gainTargets.hp = 0.35f * cg; gainTargets.mid = 0.15f * cg;
-                        voicedFric (0.50f); break;
+                        gainTargets.hp = 0.55f * cg; gainTargets.mid = 0.20f * cg;
+                        voicedFric (0.55f); break;
                     case Cons::H:
-                        gainTargets.noiseForm = 0.85f * cg;
+                        gainTargets.noiseForm = 0.95f * cg;
                         setFormantTarget (vf);
                         formantTau = 0.010f;
                         break;
@@ -1620,12 +2050,19 @@ private:
             }
             case Stage::NasalMurmur:
                 gainTargets.voice = 0.55f * (seqIsCoda ? cg : 1.0f);
-                gainTargets.nasal = 0.8f;
-                setFormantCurrent (280.0f, currentCons == Cons::M ? 1000.0f
-                                           : currentCons == Cons::NG ? 1100.0f
-                                                                     : 1300.0f, vf);
-                formantGain[0] = 1.0f; formantGain[1] = 0.35f;
-                formantGain[2] = 0.12f; formantGain[3] = 0.05f; formantGain[4] = 0.02f;
+                gainTargets.nasal = 0.9f;
+                // Place cues (v1.0.1): m low F2, n mid, ng high
+                // F2 with F3 pulled down (velar pinch), so the
+                // three nasals do not collapse into one murmur.
+                setFormantCurrent (280.0f, currentCons == Cons::M ? 850.0f
+                                           : currentCons == Cons::NG ? 1900.0f
+                                                                     : 1400.0f, vf);
+                if (currentCons == Cons::NG)
+                    formantFreq[2] = 2250.0f;
+                formantGain[0] = 1.0f;
+                formantGain[1] = currentCons == Cons::M ? 0.25f : 0.45f;
+                formantGain[2] = currentCons == Cons::NG ? 0.30f : 0.12f;
+                formantGain[3] = 0.05f; formantGain[4] = 0.02f;
                 formantTarget[0] = locus1;
                 formantTarget[1] = locus2;
                 formantTau = 0.025f;
@@ -1638,24 +2075,36 @@ private:
                     // Dark l: low F2 endpoint (SPEC 3.1).
                     setFormantCurrent (formantFreq[0], formantFreq[1], vf);
                     formantTarget[0] = 350.0f;
-                    formantTarget[1] = 800.0f;
+                    formantTarget[1] = 750.0f;
                     formantTarget[2] = vf.f[2];
                 }
                 else if (seqIsCoda && currentCons == Cons::R)
                 {
-                    // R-colouring: F3 drops toward about 1700 Hz.
+                    // R-colouring: F3 drops toward about 1500 Hz
+                    // (v1.0.1, was 1700; light/right collapsed).
                     setFormantCurrent (formantFreq[0], formantFreq[1], vf);
                     formantTarget[0] = 400.0f;
-                    formantTarget[1] = 1200.0f;
-                    formantTarget[2] = 1700.0f;
+                    formantTarget[1] = 1100.0f;
+                    formantTarget[2] = 1500.0f;
                 }
                 else if (currentCons == Cons::R)
                 {
                     // Onset r is an approximant (not a tap): F3
-                    // starts low and rises into the vowel.
+                    // starts low (1450 Hz, v1.0.1) and rises
+                    // slowly into the vowel; clear l keeps a
+                    // high F3, which is the main l/r cue here.
                     setFormantCurrent (locus1, locus2, vf);
-                    formantFreq[2] = 1700.0f;
+                    formantFreq[2] = 1450.0f;
                     setFormantTarget (vf);
+                    formantTarget[2] = 1500.0f; // hold cue to vowel
+                    gainTargets.voice = 1.0f * (seqIsCoda ? cg : 1.0f);
+                }
+                else if (currentCons == Cons::L)
+                {
+                    setFormantCurrent (locus1, locus2, vf);
+                    formantFreq[2] = 2900.0f;
+                    setFormantTarget (vf);
+                    formantTarget[2] = 2900.0f; // hold cue to vowel
                 }
                 else
                 {
@@ -1663,10 +2112,13 @@ private:
                     setFormantTarget (vf);
                 }
                 formantTau = juce::jmax (0.008f, durationSec / 3.0f);
+                if (currentCons == Cons::R && ! seqIsCoda)
+                    formantTau = 0.045f; // keep F3 low into the vowel
                 break;
             }
             case Stage::Vowel:
             {
+                vowelAgeSamples = 0;
                 currentVowel = selectedVowel.load();
                 const float breathNorm = juce::jlimit (0.0f, 1.0f, smBreathPct * 0.01f);
                 gainTargets.voice = 1.0f - 0.40f * breathNorm * breathNorm;
@@ -1742,10 +2194,13 @@ private:
     int seqIndex = 0;
     bool seqIsCoda = false;
     float seqScale = 1.0f;
+    std::array<float, 3> seqDur {}; // fitted cluster segment lengths
     bool codaActive = false;
     bool codaExtension = false;
     int codaWindowSamplesLeft = 0;
     float codaElapsedSec = 0.0f;
+    float codaCompressScale = 1.0f; // <1 when next syllable waits
+    int codaAgeSamples = 0;
     bool breathPending = false;
     Cons glideCons = Cons::None;
     std::array<Cons, 3> lastOnsetCons {};
@@ -1756,6 +2211,26 @@ private:
     float lastCodaDurationSec = 0.0f;
     int diphthongTimerSamples = 0;
     bool diphthongGlideStarted = false;
+    // Lyrics-mode pending coda / glide / queued articulation.
+    std::array<Cons, 3> pendingCoda {};
+    int pendingCodaCount = 0;
+    Cons glidePending = Cons::None;
+    bool codaDue = false;
+    int syllableAgeSamples = 0;
+    int vowelAgeSamples = 0;
+    struct PendingArticulation
+    {
+        bool valid = false;
+        bool melisma = false;
+        bool released = false;
+        int note = -1;
+        float velocity = 0.9f;
+        SungSyllable syllable;
+    };
+    PendingArticulation pendingArticulation;
+    std::array<int, 15> pendingChordNotes {};
+    std::array<float, 15> pendingChordVels {};
+    int pendingChordCount = 0;
 
     std::array<NoteVoice, maxVoices> voices {};
     std::array<Grain, grainPoolSize> grains {};
@@ -1772,6 +2247,8 @@ private:
     std::uint64_t grainLaunchCount = 0;
     std::uint64_t onsetCounter = 0;
     int articulationCount = 0;
+    std::int64_t sampleCount = 0;
+    std::int64_t lastSyllableArticulationSample = -1;
 
     std::array<int, 32> heldNotes {};
     int heldCount = 0;

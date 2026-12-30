@@ -1,27 +1,18 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
-// Layout budget (verified arithmetically before building; a knob
-// row once overflowed the window in an earlier plugin).
-// Window 940x560 (SPEC section 8), padding 16 -> inner 908 wide,
-// y 16..544 (528 high):
-//  title 30 + gap6 + selector 28 + gap10 + engine/syllable 56
-//  + gap10 + consonant (caption 18 + buttons 36) + gap6
-//  + vowel row 40 + gap10 + knob row 1: 110 (label 20 + slider 90)
-//  + gap8 + knob row 2: 110
-//  = 478 <= 528, 50 px spare at the bottom; the version label
-//  sits in the bottom-right corner strip.
-// Selector row: Preset label 56+6 + trigger 260 = 322 from the
-//  left; PANIC 76 + gap8 + A26+4+copy28+4+B26 = 172 from the
-//  right; 494 <= 908.
-// Engine/syllable row: engine buttons 3x92+2x6 = 288 + gap16
-//  + syllable display 220 + gap16 + hint 368 = 908.
-// Consonant buttons: 24 buttons x 34 + gaps 23x4 = 816+92 = 908.
-// Vowel row: caption 56 + vowels 12x52+11x4 = 668 + gap16
-//  + clear 64 + gap6 + breath 64 = 874 <= 908.
-// Knob rows: 9 columns, 8x101 + 100 = 908. Row 1 has nine knobs;
-//  row 2 has seven knobs, one empty column, then Output in the
-//  last column (bottom-right, standing rule).
+// Layout budget (v1.1.0 lyrics mode). Window 940 wide, padding
+// 16 -> inner 908. Closed height 380:
+//  title 30 + gap6 + preset row 28 + gap10 + lyrics caption 18
+//  + lyrics editor 110 (908 wide, about 4 lines) + gap8
+//  + current lyric 26 + unknown words 18 + gap6
+//  + bottom row 76 (Sound toggle left, Output bottom-right)
+//  + padding 32 = 368 <= 380.
+// Open Sound panel adds engine row 52 + two small knob rows
+// (16 label + 68 slider) + gaps = 228 -> height 608.
+// Preset row: label 56+6 + trigger 260; PANIC 76 + A26+4+copy28
+// +4+B26 from the right. Knob rows: 8 columns of 113/114 = 908
+// (Output stays in the bottom row, bottom-right).
 
 namespace
 {
@@ -99,14 +90,89 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     panicButton.onClick = [this] { audioProcessor.panic(); };
     addAndMakeVisible (panicButton);
 
-    // --- Engine buttons (next sounded note uses the new engine) ---
+    // --- Lyrics (main control; lines carry over bar lines) ---
+    lyricsCaption.setText ("Lyrics (| = bar line, syllables carry over)",
+                           juce::dontSendNotification);
+    lyricsCaption.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
+    addAndMakeVisible (lyricsCaption);
+    lyricsEditor.setMultiLine (true, true);
+    lyricsEditor.setReturnKeyStartsNewLine (true);
+    lyricsEditor.setScrollbarsShown (true);
+    lyricsEditor.setFont (juce::FontOptions (16.0f));
+    lyricsEditor.setColour (juce::TextEditor::backgroundColourId,
+                            juce::Colour (0xff232a33));
+    lyricsEditor.setColour (juce::TextEditor::textColourId,
+                            juce::Colours::whitesmoke);
+    lyricsEditor.setColour (juce::TextEditor::outlineColourId,
+                            juce::Colour (0xff5c718a));
+    lyricsEditor.setColour (juce::TextEditor::focusedOutlineColourId, accentBlue);
+    lyricsEditor.setText (audioProcessor.getLyricsText(),
+                          juce::dontSendNotification);
+    lyricsEditor.onTextChange = [this]
+    {
+        audioProcessor.setLyricsText (lyricsEditor.getText());
+        refreshLyricDisplay();
+    };
+    addAndMakeVisible (lyricsEditor);
+    startBarLabel.setText ("Start bar", juce::dontSendNotification);
+    startBarLabel.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
+    startBarLabel.setJustificationType (juce::Justification::centredRight);
+    addAndMakeVisible (startBarLabel);
+    startBarEditor.setInputRestrictions (3, "0123456789");
+    startBarEditor.setFont (juce::FontOptions (13.5f));
+    startBarEditor.setColour (juce::TextEditor::backgroundColourId,
+                              juce::Colour (0xff232a33));
+    startBarEditor.setColour (juce::TextEditor::textColourId,
+                              juce::Colours::whitesmoke);
+    startBarEditor.setText (juce::String (audioProcessor.getLyricsStartBar()),
+                            juce::dontSendNotification);
+    startBarEditor.onTextChange = [this]
+    {
+        const int bar = startBarEditor.getText().getIntValue();
+        if (bar >= 1)
+            audioProcessor.setLyricsStartBar (bar);
+    };
+    addAndMakeVisible (startBarEditor);
+    currentLyricLabel.setFont (juce::FontOptions (17.0f, juce::Font::bold));
+    currentLyricLabel.setColour (juce::Label::textColourId, accentBlue);
+    currentLyricLabel.setColour (juce::Label::backgroundColourId,
+                                 juce::Colour (0xff232a33));
+    currentLyricLabel.setJustificationType (juce::Justification::centredLeft);
+    addAndMakeVisible (currentLyricLabel);
+    unknownLabel.setFont (juce::FontOptions (12.5f));
+    unknownLabel.setColour (juce::Label::textColourId,
+                            juce::Colour (0xffe08a8a));
+    addAndMakeVisible (unknownLabel);
+    hintLabel.setText ("Notes sing the next syllable; | aligns "
+                       "to the bar head; gap > 300 ms skips a word.",
+                       juce::dontSendNotification);
+    hintLabel.setFont (juce::FontOptions (11.5f));
+    hintLabel.setColour (juce::Label::textColourId, juce::Colours::grey);
+    hintLabel.setJustificationType (juce::Justification::centredRight);
+    addAndMakeVisible (hintLabel);
+
+    // --- Sound panel toggle (closed by default) ---
+    soundToggleButton.setClickingTogglesState (true);
+    soundToggleButton.setColour (juce::TextButton::buttonColourId, buttonColour);
+    soundToggleButton.setColour (juce::TextButton::buttonOnColourId, accentBlue);
+    soundToggleButton.setColour (juce::TextButton::textColourOffId,
+                                 juce::Colours::lightgrey);
+    soundToggleButton.setColour (juce::TextButton::textColourOnId, darkText);
+    soundToggleButton.onClick = [this]
+    {
+        setSoundPanelOpen (soundToggleButton.getToggleState());
+    };
+    addAndMakeVisible (soundToggleButton);
+
+    // --- Engine buttons (inside Sound panel) ---
     engineCaption.setText ("Engine", juce::dontSendNotification);
     engineCaption.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
-    addAndMakeVisible (engineCaption);
+    addChildComponent (engineCaption);
     const char* engineLabels[3] = { "FOF", "VOSIM", "PAF" };
     for (int i = 0; i < 3; ++i)
     {
         setupSelectButton (engineButtons[(size_t) i], engineLabels[i]);
+        engineButtons[(size_t) i].setVisible (false);
         engineButtons[(size_t) i].onClick = [this, i]
         {
             if (auto* param = audioProcessor.getValueTreeState().getParameter (
@@ -116,80 +182,11 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
                 param->setValueNotifyingHost (param->convertTo0to1 ((float) i));
                 param->endChangeGesture();
             }
-            refreshSelectionButtons();
+            refreshEngineButtons();
         };
     }
-
-    // --- Syllable selection ---
-    syllableCaption.setText ("Onset + Vowel + Coda", juce::dontSendNotification);
-    syllableCaption.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
-    syllableCaption.setJustificationType (juce::Justification::centred);
-    addAndMakeVisible (syllableCaption);
-    syllableLabel.setText (audioProcessor.getSyllableDisplay(), juce::dontSendNotification);
-    syllableLabel.setFont (juce::FontOptions (30.0f, juce::Font::bold));
-    syllableLabel.setColour (juce::Label::textColourId, accentBlue);
-    syllableLabel.setColour (juce::Label::backgroundColourId, juce::Colour (0xff232a33));
-    syllableLabel.setJustificationType (juce::Justification::centred);
-    addAndMakeVisible (syllableLabel);
-    hintLabel.setText ("MIDI: pitch 48+ / consonant 24-47 / vowel 12-23\n"
-                       "Consonants before a note queue the onset (max 3);\n"
-                       "during a vowel they sing the coda (y/w glide)",
-                       juce::dontSendNotification);
-    hintLabel.setFont (juce::FontOptions (11.5f));
-    hintLabel.setColour (juce::Label::textColourId, juce::Colours::grey);
-    hintLabel.setJustificationType (juce::Justification::centredRight);
-    addAndMakeVisible (hintLabel);
-
-    consonantCaption.setText ("Consonant", juce::dontSendNotification);
-    consonantCaption.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
-    addAndMakeVisible (consonantCaption);
-    for (int i = 0; i < 24; ++i)
-    {
-        const auto cons = (keisoplug::Cons) i;
-        setupSelectButton (consonantButtons[(size_t) i],
-                           keisoplug::consonantLabel (cons));
-        consonantButtons[(size_t) i].setTooltip (
-            keisoplug::consonantIPA (cons)
-            + " - queue onset / sing coda");
-        consonantButtons[(size_t) i].onClick = [this, i]
-        {
-            audioProcessor.selectConsonant ((keisoplug::Cons) i);
-            refreshSelectionButtons();
-        };
-    }
-
-    vowelCaption.setText ("Vowel", juce::dontSendNotification);
-    vowelCaption.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
-    vowelCaption.setJustificationType (juce::Justification::centredRight);
-    addAndMakeVisible (vowelCaption);
-    for (int i = 0; i < 12; ++i)
-    {
-        setupSelectButton (vowelButtons[(size_t) i],
-                           keisoplug::vowelIPA (i));
-        vowelButtons[(size_t) i].setTooltip (
-            keisoplug::vowelIPA (i) + " as in "
-            + keisoplug::vowelExample (i));
-        vowelButtons[(size_t) i].onClick = [this, i]
-        {
-            audioProcessor.selectVowel (i);
-            refreshSelectionButtons();
-        };
-    }
-    setupSelectButton (clearButton, "clear");
-    clearButton.setTooltip ("Clear the queued onset (MIDI note 11)");
-    clearButton.onClick = [this]
-    {
-        audioProcessor.clearSelection();
-        refreshSelectionButtons();
-    };
-    setupSelectButton (breathButton, "breath");
-    breathButton.setTooltip ("Whispered vowel, noise only (MIDI note 10)");
-    breathButton.onClick = [this]
-    {
-        audioProcessor.selectBreath();
-        refreshSelectionButtons();
-    };
-    refreshSelectionButtons();
+    refreshEngineButtons();
+    refreshLyricDisplay();
 
     // --- Knobs, signal-flow order (SPEC section 6) ---
     struct KnobDef { SliderWithLabel* item; const char* name; const char* id; };
@@ -220,6 +217,18 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
             apvts, k.id, k.item->slider);
     }
 
+    // Sound-panel knobs start hidden; Output stays visible.
+    for (auto* item : { &formantSlider, &bandwidthSlider, &grainSlider,
+                        &brightnessSlider, &breathSlider, &consLevelSlider,
+                        &consTimeSlider, &codaLevelSlider, &diphthongSlider,
+                        &glideSlider, &voicesSlider, &detuneSlider,
+                        &widthSlider, &vibRateSlider, &vibDepthSlider,
+                        &velSensSlider })
+    {
+        item->slider.setVisible (false);
+        item->label.setVisible (false);
+    }
+
     versionLabel.setText ("v" + juce::String (ProjectInfo::versionString),
                           juce::dontSendNotification);
     versionLabel.setFont (juce::FontOptions (11.0f));
@@ -230,7 +239,7 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     seenPresetDisplayVersion = audioProcessor.getPresetDisplayVersion();
     currentUserPresetName = audioProcessor.getCurrentUserPresetName();
     refreshPresetSelectionDisplay();
-    setSize (940, 560);
+    setSize (940, 380);
     startTimerHz (15);
 }
 
@@ -241,7 +250,7 @@ void ReviChoirENAudioProcessorEditor::setupRotarySlider (juce::Slider& slider,
                                                        const juce::String& name)
 {
     slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 88, 18);
+    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 76, 15);
     slider.setColour (juce::Slider::rotarySliderFillColourId, accentBlue);
     slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff333c47));
     slider.setColour (juce::Slider::thumbColourId, juce::Colours::whitesmoke);
@@ -265,33 +274,64 @@ void ReviChoirENAudioProcessorEditor::setupSelectButton (juce::TextButton& butto
     addAndMakeVisible (button);
 }
 
-void ReviChoirENAudioProcessorEditor::refreshSelectionButtons()
+void ReviChoirENAudioProcessorEditor::refreshEngineButtons()
 {
     const int engine = (int) audioProcessor.getValueTreeState()
         .getRawParameterValue (ReviChoirENAudioProcessor::engineParameterID)->load();
     for (int i = 0; i < 3; ++i)
         engineButtons[(size_t) i].setToggleState (engine == i,
                                                   juce::dontSendNotification);
-    // Consonant buttons are actions (queue onset / trigger
-    // coda), not a latched selection, so they never stay lit;
-    // the syllable display shows the queued/sounding phonemes.
-    for (int i = 0; i < 24; ++i)
-        consonantButtons[(size_t) i].setToggleState (
-            false, juce::dontSendNotification);
-    for (int i = 0; i < 12; ++i)
-        vowelButtons[(size_t) i].setToggleState (
-            audioProcessor.getSelectedVowel() == i, juce::dontSendNotification);
-    clearButton.setToggleState (false, juce::dontSendNotification);
-    breathButton.setToggleState (audioProcessor.isBreathPending(),
-                                 juce::dontSendNotification);
-    syllableLabel.setText (audioProcessor.getSyllableDisplay(),
-                           juce::dontSendNotification);
+}
+
+void ReviChoirENAudioProcessorEditor::refreshLyricDisplay()
+{
+    const auto display = audioProcessor.getCurrentLyricDisplay();
+    if (currentLyricLabel.getText() != display)
+        currentLyricLabel.setText ("  " + display, juce::dontSendNotification);
+    const auto unknown = audioProcessor.getUnknownLyricWords();
+    const auto text = unknown.isEmpty()
+        ? juce::String()
+        : "Unknown words (sing \"la\"): " + unknown.joinIntoString (", ");
+    if (unknownLabel.getText() != text)
+        unknownLabel.setText (text, juce::dontSendNotification);
+}
+
+void ReviChoirENAudioProcessorEditor::setSoundPanelOpen (bool open)
+{
+    soundPanelOpen = open;
+    soundToggleButton.setToggleState (open, juce::dontSendNotification);
+    engineCaption.setVisible (open);
+    for (auto& b : engineButtons)
+        b.setVisible (open);
+    for (auto* item : { &formantSlider, &bandwidthSlider, &grainSlider,
+                        &brightnessSlider, &breathSlider, &consLevelSlider,
+                        &consTimeSlider, &codaLevelSlider, &diphthongSlider,
+                        &glideSlider, &voicesSlider, &detuneSlider,
+                        &widthSlider, &vibRateSlider, &vibDepthSlider,
+                        &velSensSlider })
+    {
+        item->slider.setVisible (open);
+        item->label.setVisible (open);
+    }
+    setSize (940, open ? 608 : 380);
 }
 
 void ReviChoirENAudioProcessorEditor::timerCallback()
 {
     updateABButtons();
-    refreshSelectionButtons();
+    refreshEngineButtons();
+    refreshLyricDisplay();
+    // State restore while the editor is open: follow the
+    // processor's lyrics unless the user is typing.
+    if (! lyricsEditor.hasKeyboardFocus (true)
+        && lyricsEditor.getText() != audioProcessor.getLyricsText())
+        lyricsEditor.setText (audioProcessor.getLyricsText(),
+                              juce::dontSendNotification);
+    if (! startBarEditor.hasKeyboardFocus (true)
+        && startBarEditor.getText().getIntValue()
+               != audioProcessor.getLyricsStartBar())
+        startBarEditor.setText (juce::String (audioProcessor.getLyricsStartBar()),
+                                juce::dontSendNotification);
     // Program change / user preset load on the processor side:
     // sync the displayed preset name.
     const int version = audioProcessor.getPresetDisplayVersion();
@@ -559,7 +599,7 @@ void ReviChoirENAudioProcessorEditor::paint (juce::Graphics& g)
 
 void ReviChoirENAudioProcessorEditor::resized()
 {
-    auto area = getLocalBounds().reduced (16); // 908 wide, 528 high at 940x560
+    auto area = getLocalBounds().reduced (16); // 908 wide
     titleLabel.setBounds (area.removeFromTop (30));
     area.removeFromTop (6);
 
@@ -576,84 +616,71 @@ void ReviChoirENAudioProcessorEditor::resized()
     presetBox.setBounds (selectorRow.removeFromLeft (260));
     area.removeFromTop (10);
 
-    // Engine buttons + syllable display + hint.
-    auto engineRow = area.removeFromTop (56);
+    // Lyrics caption row: caption left, Start bar right.
     {
-        auto engineArea = engineRow.removeFromLeft (288);
-        engineCaption.setBounds (engineArea.removeFromTop (16));
-        for (int i = 0; i < 3; ++i)
-        {
-            engineButtons[(size_t) i].setBounds (engineArea.removeFromLeft (92));
-            if (i < 2)
-                engineArea.removeFromLeft (6);
-        }
+        auto row = area.removeFromTop (18);
+        startBarEditor.setBounds (row.removeFromRight (48));
+        row.removeFromRight (6);
+        startBarLabel.setBounds (row.removeFromRight (64));
+        lyricsCaption.setBounds (row);
     }
-    engineRow.removeFromLeft (16);
+    lyricsEditor.setBounds (area.removeFromTop (110)); // 908 x 110
+    area.removeFromTop (8);
+    currentLyricLabel.setBounds (area.removeFromTop (26));
     {
-        auto display = engineRow.removeFromLeft (220);
-        syllableCaption.setBounds (display.removeFromTop (16));
-        syllableLabel.setBounds (display);
-    }
-    engineRow.removeFromLeft (16);
-    hintLabel.setBounds (engineRow);
-    area.removeFromTop (10);
-
-    // Consonant buttons, one row of 24 (24x34 + 23x4 = 908).
-    consonantCaption.setBounds (area.removeFromTop (18));
-    {
-        auto row = area.removeFromTop (36);
-        for (int i = 0; i < 24; ++i)
-        {
-            consonantButtons[(size_t) i].setBounds (row.removeFromLeft (34));
-            if (i < 23)
-                row.removeFromLeft (4);
-        }
+        auto row = area.removeFromTop (18);
+        hintLabel.setBounds (row.removeFromRight (430));
+        unknownLabel.setBounds (row);
     }
     area.removeFromTop (6);
 
-    // Vowel buttons + clear/breath.
+    if (soundPanelOpen)
     {
-        auto row = area.removeFromTop (40);
-        vowelCaption.setBounds (row.removeFromLeft (56));
-        for (int i = 0; i < 12; ++i)
+        auto engineRow = area.removeFromTop (52);
+        engineCaption.setBounds (engineRow.removeFromLeft (64));
+        for (int i = 0; i < 3; ++i)
         {
-            vowelButtons[(size_t) i].setBounds (row.removeFromLeft (52));
-            if (i < 11)
-                row.removeFromLeft (4);
+            engineButtons[(size_t) i].setBounds (
+                engineRow.removeFromLeft (92).withHeight (36));
+            engineRow.removeFromLeft (6);
         }
-        row.removeFromLeft (16);
-        clearButton.setBounds (row.removeFromLeft (64));
-        row.removeFromLeft (6);
-        breathButton.setBounds (row.removeFromLeft (64));
-    }
-    area.removeFromTop (10);
-
-    // Knob rows: 9 columns (8x101 + 100 = 908).
-    auto layoutKnobRow = [] (juce::Rectangle<int> row,
-                             SliderWithLabel* const* items, int count,
-                             int firstColumn)
-    {
-        for (int col = 0; col < 9; ++col)
+        area.removeFromTop (4);
+        // Small knob rows: 8 columns (4x114 + 4x113 = 908).
+        auto layoutKnobRow = [] (juce::Rectangle<int> row,
+                                 SliderWithLabel* const* items, int count)
         {
-            const int w = col < 8 ? 101 : 100;
-            auto cell = row.removeFromLeft (w);
-            const int idx = col - firstColumn;
-            if (idx >= 0 && idx < count && items[idx] != nullptr)
+            for (int col = 0; col < 8; ++col)
             {
-                items[idx]->label.setBounds (cell.removeFromTop (20));
-                items[idx]->slider.setBounds (cell.removeFromTop (90));
+                auto cell = row.removeFromLeft (col < 4 ? 114 : 113);
+                if (col < count && items[col] != nullptr)
+                {
+                    items[col]->label.setBounds (cell.removeFromTop (16));
+                    items[col]->slider.setBounds (cell.removeFromTop (68));
+                }
             }
-        }
-    };
-    SliderWithLabel* row1[] = { &formantSlider, &bandwidthSlider, &grainSlider,
-                                &brightnessSlider, &breathSlider, &consLevelSlider,
-                                &consTimeSlider, &codaLevelSlider, &diphthongSlider };
-    layoutKnobRow (area.removeFromTop (110), row1, 9, 0);
-    area.removeFromTop (8);
-    SliderWithLabel* row2[] = { &glideSlider, &voicesSlider, &detuneSlider,
-                                &widthSlider, &vibRateSlider, &vibDepthSlider,
-                                &velSensSlider, nullptr, &outputSlider };
-    layoutKnobRow (area.removeFromTop (110), row2, 9, 0);
+        };
+        SliderWithLabel* row1[] = { &formantSlider, &bandwidthSlider,
+                                    &grainSlider, &brightnessSlider,
+                                    &breathSlider, &consLevelSlider,
+                                    &consTimeSlider, &codaLevelSlider };
+        layoutKnobRow (area.removeFromTop (84), row1, 8);
+        area.removeFromTop (4);
+        SliderWithLabel* row2[] = { &diphthongSlider, &glideSlider,
+                                    &voicesSlider, &detuneSlider,
+                                    &widthSlider, &vibRateSlider,
+                                    &vibDepthSlider, &velSensSlider };
+        layoutKnobRow (area.removeFromTop (84), row2, 8);
+        area.removeFromTop (6);
+    }
+
+    // Bottom row: Sound toggle left, Output bottom-right.
+    {
+        auto row = area.removeFromTop (76);
+        soundToggleButton.setBounds (row.removeFromLeft (110).withHeight (32));
+        auto outputCell = row.removeFromRight (100);
+        outputSlider.label.setBounds (outputCell.removeFromTop (16));
+        outputSlider.slider.setBounds (outputCell.removeFromTop (60));
+    }
 
     versionLabel.setBounds (getWidth() - 8 - 70, getHeight() - 16, 70, 14);
 }
