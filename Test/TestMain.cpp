@@ -1,8 +1,10 @@
-// Headless DSP tests for ReviChoir EN (SPEC section 11).
+// Headless tests for ReviChoir EN (lyrics mode, v1.1.0).
 // Build with -DREVICHOIREN_BUILD_TESTS=ON and run from the project
 // folder (the example-MIDI test reads examples/). With
 // --render-samples [dir] it instead writes the listening WAVs
-// (minimal pairs / phoneme chart / phrase / engine comparison).
+// (Amazing Grace melody + default lyrics, single notes and
+// block chords). Phoneme-level measurements drive PluginDSP
+// syllables directly, since keyswitch input is retired.
 #include <JuceHeader.h>
 #include "../Source/PluginProcessor.h"
 #include "../Source/PluginEditor.h"
@@ -243,85 +245,155 @@ bool writeWav (const juce::File& file, const juce::AudioBuffer<float>& buf)
     return writer->writeFromAudioSampleBuffer (buf, 0, buf.getNumSamples());
 }
 
-// One sung syllable/word for the listening samples. Consonant and
-// vowel indices follow the Cons enum / SPEC 3.2 order.
-struct Word
-{
-    std::vector<int> onset;
-    int vowel;
-    std::vector<int> coda;
-    int pitch;
-    double dur;
-    int glide = -1; // Cons index Y/W sung during the vowel, or -1
-};
 enum { cP, cB, cT, cD, cK, cG, cF, cV, cTH, cDH, cS, cZ,
        cSH, cZH, cH, cCH, cJ, cM, cN, cNG, cL, cR, cW, cY };
 enum { vI, vIH, vEI, vEH, vAE, vAH, vAW, vOU, vUH, vOO, vU2, vSCHWA };
 
-// Same performance for every render: selectors staggered by 2 ms
-// in phoneme order just before the pitch note (SPEC 4.1), coda
-// selectors placed at 72% of the word, glide at 55%.
-std::vector<Ev> wordEvents (const std::vector<Word>& words, double gap,
-                            bool blockChord = false)
+// --- Direct DSP syllable rendering (phoneme measurements) ---
+using keisoplug::Cons;
+using keisoplug::PluginDSP;
+PluginDSP::SungSyllable syl (std::vector<int> onset, int vowel,
+                             std::vector<int> coda, int glide = -1)
 {
-    std::vector<Ev> ev;
-    double t = 0.10;
-    for (const auto& w : words)
+    PluginDSP::SungSyllable out;
+    out.onsetCount = (int) onset.size();
+    for (size_t i = 0; i < onset.size(); ++i) out.onset[i] = (Cons) onset[i];
+    out.vowel = vowel;
+    out.codaCount = (int) coda.size();
+    for (size_t i = 0; i < coda.size(); ++i) out.coda[i] = (Cons) coda[i];
+    out.glide = glide >= 0 ? (Cons) glide : Cons::None;
+    return out;
+}
+std::unique_ptr<PluginDSP> makeDsp (int engine, double sr = SR)
+{
+    auto dsp = std::make_unique<PluginDSP>();
+    keisoplug::ChoirParams cp;
+    cp.engine = engine;
+    cp.voices = 1;
+    cp.detuneCents = 0.0f;
+    cp.widthPct = 0.0f;
+    cp.breathPct = 0.0f;
+    cp.vibratoDepthCents = 0.0f;
+    dsp->setParams (cp);
+    dsp->prepare (sr, 512);
+    return dsp;
+}
+struct DspEv
+{
+    double t;
+    int kind; // 0 syllable, 1 noteOff, 2 join, 3 melisma
+    int note;
+    PluginDSP::SungSyllable syllable;
+    float vel = 0.9f;
+};
+DspEv sylEv (double t, int note, PluginDSP::SungSyllable s)
+{ return { t, 0, note, s, 0.9f }; }
+DspEv offEv (double t, int note) { return { t, 1, note, {}, 0.0f }; }
+DspEv joinEv (double t, int note) { return { t, 2, note, {}, 0.85f }; }
+juce::AudioBuffer<float> renderDspEvents (PluginDSP& dsp,
+                                          std::vector<DspEv> events,
+                                          double seconds, double sr = SR)
+{
+    std::stable_sort (events.begin(), events.end(),
+                      [] (const DspEv& a, const DspEv& b) { return a.t < b.t; });
+    const int total = (int) std::llround (seconds * sr);
+    juce::AudioBuffer<float> out (2, juce::jmax (1, total));
+    out.clear();
+    size_t ei = 0;
+    for (int n = 0; n < total; ++n)
     {
-        double st = t;
-        for (int c : w.onset) { ev.push_back (noteOnAt (st, 24 + c)); st += 0.002; }
-        ev.push_back (noteOnAt (st, 12 + w.vowel));
-        ev.push_back (noteOnAt (t + 0.01, w.pitch, 0.9f));
-        if (blockChord)
+        while (ei < events.size() && events[ei].t * sr <= n)
         {
-            ev.push_back (noteOnAt (t + 0.01, w.pitch + 4, 0.8f));
-            ev.push_back (noteOnAt (t + 0.01, w.pitch + 7, 0.8f));
+            const auto& e = events[ei++];
+            if (e.kind == 0) dsp.noteOnSyllable (e.note, e.vel, e.syllable);
+            else if (e.kind == 1) dsp.noteOff (e.note);
+            else if (e.kind == 2) dsp.joinNote (e.note, e.vel);
+            else dsp.noteOnMelisma (e.note, e.vel);
         }
-        if (w.glide >= 0)
-            ev.push_back (noteOnAt (t + w.dur * 0.55, 24 + w.glide));
-        double ct = t + w.dur * 0.72;
-        for (int c : w.coda) { ev.push_back (noteOnAt (ct, 24 + c)); ct += 0.002; }
-        ev.push_back (noteOffAt (t + w.dur, w.pitch));
-        if (blockChord)
-        {
-            ev.push_back (noteOffAt (t + w.dur, w.pitch + 4));
-            ev.push_back (noteOffAt (t + w.dur, w.pitch + 7));
-        }
-        t += w.dur + gap;
+        float l, r;
+        dsp.processSampleStereo (l, r);
+        out.setSample (0, n, l);
+        out.setSample (1, n, r);
     }
-    return ev;
+    return out;
 }
-double wordsDuration (const std::vector<Word>& words, double gap)
-{
-    double t = 0.10 + 0.45; // head + tail
-    for (const auto& w : words)
-        t += w.dur + gap;
-    return t;
-}
-juce::AudioBuffer<float> renderWords (const std::vector<Word>& words,
-                                      double gap, int engine = 0,
-                                      bool blockChord = false)
+
+// Amazing Grace melody (3/4, 90 BPM, C major), one lyric line
+// per bar starting at bar 1. (bar, beat in bar, pitch, beats)
+struct MelodyNote { int bar; double beat; int pitch; double beats; };
+const MelodyNote amazingMelody[] = {
+    { 1, 2, 55, 1 },                                     // A-
+    { 2, 0, 60, 2 }, { 2, 2, 64, 1 },                    // -ma-zing
+    { 3, 0, 60, 2 }, { 3, 2, 64, 1 },                    // grace how
+    { 4, 0, 62, 2 }, { 4, 2, 60, 1 },                    // sweet the
+    { 5, 0, 57, 2 }, { 5, 2, 55, 1 },                    // sound that
+    { 6, 0, 60, 2 }, { 6, 2, 64, 1 },                    // saved a
+    { 7, 0, 67, 2 }, { 7, 2, 64, 1 },                    // wretch like
+    { 8, 0, 62, 2 }, { 8, 2, 55, 1 },                    // me I
+    { 9, 0, 60, 2 }, { 9, 2, 64, 1 },                    // once was
+    { 10, 0, 60, 2 }, { 10, 2, 64, 1 },                  // lost but
+    { 11, 0, 62, 2 }, { 11, 2, 60, 1 },                  // now am
+    { 12, 0, 57, 2 }, { 12, 2, 55, 1 },                  // found was
+    { 13, 0, 60, 2 }, { 13, 2, 64, 1 },                  // blind but
+    { 14, 0, 67, 2 }, { 14, 2, 64, 1 },                  // now I
+    { 15, 0, 62, 2 }, { 15, 2, 60, 1 },                  // see (melisma)
+};
+// Renders the melody through the processor with the default
+// lyrics, feeding bar positions via the transport override.
+// Playback starts at bar 1 beat 3 (the pickup), t = 0.10 s.
+juce::AudioBuffer<float> renderAmazing (bool blockChord)
 {
     P p; p.prepareToPlay (SR, 512);
-    setParam (p, P::engineParameterID, (float) engine);
-    return renderEvents (p, wordEvents (words, gap, blockChord),
-                         wordsDuration (words, gap));
-}
-juce::AudioBuffer<float> concatBuffers (
-    const std::vector<juce::AudioBuffer<float>>& parts)
-{
-    int total = 0;
-    for (const auto& b : parts) total += b.getNumSamples();
-    juce::AudioBuffer<float> all (2, juce::jmax (1, total));
-    all.clear();
-    int pos = 0;
-    for (const auto& b : parts)
+    const double secPerBeat = 60.0 / 90.0;
+    std::vector<Ev> ev;
+    for (const auto& n : amazingMelody)
     {
-        for (int ch = 0; ch < 2; ++ch)
-            all.copyFrom (ch, pos, b, ch, 0, b.getNumSamples());
-        pos += b.getNumSamples();
+        const double ppq = (n.bar - 1) * 3.0 + n.beat;
+        const double t = 0.10 + (ppq - 2.0) * secPerBeat;
+        const double dur = n.beats * secPerBeat - 0.05;
+        ev.push_back (noteOnAt (t, n.pitch, 0.9f));
+        ev.push_back (noteOffAt (t + dur, n.pitch));
+        if (blockChord)
+        {
+            ev.push_back (noteOnAt (t, n.pitch + 4, 0.8f));
+            ev.push_back (noteOnAt (t, n.pitch + 7, 0.8f));
+            ev.push_back (noteOffAt (t + dur, n.pitch + 4));
+            ev.push_back (noteOffAt (t + dur, n.pitch + 7));
+        }
     }
-    return all;
+    std::stable_sort (ev.begin(), ev.end(),
+                      [] (const Ev& a, const Ev& b) { return a.sample < b.sample; });
+    const double seconds = 0.10 + (45.0 - 2.0) * secPerBeat + 0.8;
+    const int total = (int) std::llround (seconds * SR);
+    juce::AudioBuffer<float> out (2, total);
+    out.clear();
+    const int bs = 512;
+    juce::AudioBuffer<float> buf (2, bs);
+    size_t ei = 0;
+    for (int pos = 0; pos < total; pos += bs)
+    {
+        const int n = juce::jmin (bs, total - pos);
+        const double t = pos / SR;
+        p.setTransportOverride (2.0 + (t - 0.10) / secPerBeat, 3, 4, true);
+        buf.clear();
+        juce::MidiBuffer midi;
+        while (ei < ev.size() && ev[ei].sample < pos + n)
+        {
+            midi.addEvent (ev[ei].msg,
+                           juce::jlimit (0, n - 1, ev[ei].sample - pos));
+            ++ei;
+        }
+        juce::AudioBuffer<float> view (buf.getArrayOfWritePointers(), 2, n);
+        p.processBlock (view, midi);
+        for (int ch = 0; ch < 2; ++ch)
+            out.copyFrom (ch, pos, view, ch, 0, n);
+    }
+    const auto st = statsOf (out);
+    std::printf ("INFO amazing render chord=%d sung syllables %d "
+                 "peak %.3f rms %.3f\n",
+                 blockChord ? 1 : 0, p.getDebugSungSyllableCount(),
+                 st.peak, st.rms);
+    return out;
 }
 
 int renderSamples (const juce::File& dir)
@@ -333,99 +405,15 @@ int renderSamples (const juce::File& dir)
         if (writeWav (dir.getChildFile (name), buf)) ++written;
         std::printf ("wrote %s (%.1f s)\n", name, buf.getNumSamples() / SR);
     };
-
-    // 1. Minimal pairs, single notes, same pitch/duration.
-    // Order: ship sheep / thin this / light right / sin sing /
-    // cap cab / pat bat / fan van / church judge.
-    write ("minimal-pairs.wav", renderWords ({
-        { { cSH }, vIH, { cP }, 60, 0.55 }, { { cSH }, vI, { cP }, 60, 0.55 },
-        { { cTH }, vIH, { cN }, 60, 0.55 }, { { cDH }, vIH, { cS }, 60, 0.55 },
-        { { cL }, vAH, { cT }, 60, 0.55, cY }, { { cR }, vAH, { cT }, 60, 0.55, cY },
-        { { cS }, vIH, { cN }, 60, 0.55 }, { { cS }, vIH, { cNG }, 60, 0.55 },
-        { { cK }, vAE, { cP }, 60, 0.55 }, { { cK }, vAE, { cB }, 60, 0.55 },
-        { { cP }, vAE, { cT }, 60, 0.55 }, { { cB }, vAE, { cT }, 60, 0.55 },
-        { { cF }, vAE, { cN }, 60, 0.55 }, { { cV }, vAE, { cN }, 60, 0.55 },
-        { { cCH }, vU2, { cR, cCH }, 60, 0.60 }, { { cJ }, vU2, { cJ }, 60, 0.60 },
-    }, 0.25));
-
-    // 2. Phoneme chart: onset consonants + ah, in selector order
-    // p b t d k g f v th dh s z sh zh h ch j m n ng(->n) l r w y.
-    {
-        std::vector<Word> words;
-        for (int c = 0; c < 24; ++c)
-            words.push_back ({ { c }, vAH, {}, 60, 0.45 });
-        write ("phoneme-chart-onsets.wav", renderWords (words, 0.18));
-    }
-    // 3. Vowels in selector order: i ih eI eh ae ah aw oU uh oo
-    // u2(cup) schwa.
-    {
-        std::vector<Word> words;
-        for (int v = 0; v < 12; ++v)
-            words.push_back ({ {}, v, {}, 60, 0.50 });
-        write ("phoneme-chart-vowels.wav", renderWords (words, 0.18));
-    }
-    // 4. Codas after ah, selector order without h/w/y:
-    // p b t d k g f v th dh s z sh zh ch j m n ng l r.
-    {
-        std::vector<Word> words;
-        for (int c = 0; c < 24; ++c)
-        {
-            if (c == cH || c == cW || c == cY) continue;
-            words.push_back ({ {}, vAH, { c }, 60, 0.55 });
-        }
-        write ("phoneme-chart-codas.wav", renderWords (words, 0.18));
-    }
-
-    // 5. Clusters and heavy codas: street spring strong text
-    // asked world.
-    write ("clusters.wav", renderWords ({
-        { { cS, cT, cR }, vI, { cT }, 62, 0.60 },
-        { { cS, cP, cR }, vIH, { cNG }, 62, 0.60 },
-        { { cS, cT, cR }, vAW, { cNG }, 60, 0.60 },
-        { { cT }, vEH, { cK, cS, cT }, 62, 0.60 },
-        { {}, vAE, { cS, cK, cT }, 60, 0.60 },
-        { { cW }, vU2, { cR, cL, cD }, 59, 0.65 },
-    }, 0.25));
-
-    // 6. Short phrase, single line then the same performance as
-    // block chords: "We sing together in the morning light."
-    const std::vector<Word> phrase = {
-        { { cW }, vI, {}, 64, 0.42 },
-        { { cS }, vIH, { cNG }, 67, 0.55 },
-        { { cT }, vSCHWA, {}, 64, 0.30 },
-        { { cG }, vEH, {}, 65, 0.35 },
-        { { cDH }, vSCHWA, { cR }, 64, 0.45 },
-        { {}, vIH, { cN }, 62, 0.32 },
-        { { cDH }, vSCHWA, {}, 60, 0.30 },
-        { { cM }, vAW, { cR }, 64, 0.42 },
-        { { cN }, vIH, { cNG }, 62, 0.42 },
-        { { cL }, vAH, { cT }, 60, 0.80, cY },
-    };
-    write ("phrase.wav", concatBuffers ({
-        renderWords (phrase, 0.06, 0, false),
-        renderWords (phrase, 0.06, 0, true) }));
-
-    // 7. Engine comparison: same phrase, FOF / VOSIM / PAF.
-    write ("engine-compare.wav", concatBuffers ({
-        renderWords (phrase, 0.06, 0), renderWords (phrase, 0.06, 1),
-        renderWords (phrase, 0.06, 2) }));
-
-    // 8. Diphthong glides: my now joy say go.
-    write ("diphthongs.wav", renderWords ({
-        { { cM }, vAH, {}, 62, 0.65, cY },
-        { { cN }, vAH, {}, 62, 0.65, cW },
-        { { cJ }, vAW, {}, 62, 0.65, cY },
-        { { cS }, vEI, {}, 62, 0.65 },
-        { { cG }, vOU, {}, 62, 0.65 },
-    }, 0.25));
-
+    write ("amazing-grace-lyrics.wav", renderAmazing (false));
+    write ("amazing-grace-lyrics-chords.wav", renderAmazing (true));
     std::printf ("%d sample files written\n", written);
-    return written == 8 ? 0 : 1;
+    return written == 2 ? 0 : 1;
 }
 
-// Renders a slice of an example MIDI file (FOF, default preset)
-// for listening checks: --render-midi in.mid out.wav bpm
-// skipBars bars beatsPerBar.
+// Renders a slice of an example MIDI file (melody only; lyrics
+// come from the default text, bar positions from the file):
+// --render-midi in.mid out.wav bpm skipBars bars beatsPerBar.
 int renderMidiFile (const juce::File& in, const juce::File& out,
                     double bpm, int skipBars, int bars, int beatsPerBar)
 {
@@ -453,20 +441,49 @@ int renderMidiFile (const juce::File& in, const juce::File& out,
         {
             const auto& msg = seq->getEventPointer (i)->message;
             const double tick = msg.getTimeStamp();
-            if (tick < startTick - ppq || tick >= endTick)
+            if (tick < startTick || tick >= endTick)
                 continue;
             if (! (msg.isNoteOn() || msg.isNoteOff()))
                 continue;
-            const double sec = juce::jmax (0.0, (tick - startTick) * secPerTick);
+            const double sec = (tick - startTick) * secPerTick;
             ev.push_back ({ (int) std::llround ((sec + 0.05) * SR), msg });
         }
     }
+    std::stable_sort (ev.begin(), ev.end(),
+                      [] (const Ev& a, const Ev& b) { return a.sample < b.sample; });
     P p; p.prepareToPlay (SR, 512);
-    const double seconds = (endTick - startTick) * secPerTick + 0.6;
-    auto buf = renderEvents (p, ev, seconds);
-    const bool ok = writeWav (out, buf);
-    std::printf ("%s %s (%.1f s, %d events)\n", ok ? "wrote" : "FAILED",
-                 out.getFullPathName().toRawUTF8(), seconds, (int) ev.size());
+    const double seconds = (endTick - startTick) * secPerTick + 0.8;
+    const int total = (int) std::llround (seconds * SR);
+    juce::AudioBuffer<float> outBuf (2, total);
+    outBuf.clear();
+    const int bs = 512;
+    juce::AudioBuffer<float> buf (2, bs);
+    size_t ei = 0;
+    for (int pos = 0; pos < total; pos += bs)
+    {
+        const int n = juce::jmin (bs, total - pos);
+        const double t = pos / SR;
+        p.setTransportOverride (
+            (double) skipBars * beatsPerBar
+                + juce::jmax (0.0, t - 0.05) * bpm / 60.0,
+            beatsPerBar, 4, true);
+        buf.clear();
+        juce::MidiBuffer midiBuf;
+        while (ei < ev.size() && ev[ei].sample < pos + n)
+        {
+            midiBuf.addEvent (ev[ei].msg,
+                              juce::jlimit (0, n - 1, ev[ei].sample - pos));
+            ++ei;
+        }
+        juce::AudioBuffer<float> view (buf.getArrayOfWritePointers(), 2, n);
+        p.processBlock (view, midiBuf);
+        for (int ch = 0; ch < 2; ++ch)
+            outBuf.copyFrom (ch, pos, view, ch, 0, n);
+    }
+    const bool ok = writeWav (out, outBuf);
+    std::printf ("%s %s (%.1f s, %d events, sung %d)\n",
+                 ok ? "wrote" : "FAILED", out.getFullPathName().toRawUTF8(),
+                 seconds, (int) ev.size(), p.getDebugSungSyllableCount());
     return ok ? 0 : 1;
 }
 } // namespace
@@ -491,8 +508,6 @@ int main (int argc, char* argv[])
                                    juce::String (argv[i + 5]).getIntValue(),
                                    juce::String (argv[i + 6]).getIntValue());
 
-    using keisoplug::Cons;
-    using keisoplug::PluginDSP;
 
     // --- Factory preset count and defaults (SPEC 7) ---
     {
@@ -543,9 +558,9 @@ int main (int argc, char* argv[])
         for (int engine = 0; engine < 3; ++engine)
             for (int v = 0; v < 12; ++v)
             {
-                auto p = makeProc (engine);
-                auto buf = renderEvents (*p,
-                    { noteOnAt (0.0, 12 + v), noteOnAt (0.02, 48, 0.95f) }, 1.4);
+                auto dsp = makeDsp (engine);
+                auto buf = renderDspEvents (*dsp,
+                    { sylEv (0.02, 48, syl ({}, v, {})) }, 1.4);
                 auto mag = magnitudeSpectrum (monoSegment (buf, 0.9, 16384));
                 const double globalPeak = *std::max_element (mag.begin(), mag.end());
                 bool ok = true;
@@ -624,46 +639,23 @@ int main (int argc, char* argv[])
                juce::String (engineName (engine)) + " aliasing below -30 dB at note 84");
     }
 
-    // --- Onset queue and cluster compression (SPEC 4.1) ---
+    // --- Onset cluster compression (DSP syllable) ---
     {
-        auto p = makeProc (0);
-        // str + i: selectors staggered before the pitch note.
-        renderEvents (*p, { noteOnAt (0.0, 24 + cS), noteOnAt (0.002, 24 + cT),
-                            noteOnAt (0.004, 24 + cR), noteOnAt (0.006, 12 + vI) },
-                     0.05);
-        check (p->getDebugOnsetQueueCount() == 3, "onset queue holds 3 (str)");
-        auto buf = renderEvents (*p, { noteOnAt (0.0, 62, 0.9f) }, 0.8);
+        auto dsp = makeDsp (0);
+        auto buf = renderDspEvents (*dsp,
+            { sylEv (0.0, 62, syl ({ cS, cT, cR }, vI, { cT })) }, 0.8);
         std::printf ("INFO str onset duration %.0f ms\n",
-                     p->getDebugLastOnsetDurationSec() * 1000.0f);
-        check (p->getDebugLastOnsetDurationSec() <= 0.185f
-               && p->getDebugLastOnsetDurationSec() > 0.10f,
+                     dsp->getLastOnsetDurationSec() * 1000.0f);
+        check (dsp->getLastOnsetDurationSec() <= 0.185f
+               && dsp->getLastOnsetDurationSec() > 0.10f,
                "str cluster compressed to about 180 ms");
-        check (p->getDebugOnsetQueueCount() == 0, "onset queue consumed by note");
         check (statsOf (buf, 0.3, 0.7).rms > 0.03, "street vowel sounds after cluster");
     }
     {
-        // 4th onset consonant is ignored; clear empties the queue.
-        auto p = makeProc (0);
-        renderEvents (*p, { noteOnAt (0.0, 24 + cS), noteOnAt (0.002, 24 + cT),
-                            noteOnAt (0.004, 24 + cR), noteOnAt (0.006, 24 + cK) },
-                     0.05);
-        check (p->getDebugOnsetQueueCount() == 3, "4th onset consonant ignored");
-        renderEvents (*p, { noteOnAt (0.0, 11) }, 0.05);
-        check (p->getDebugOnsetQueueCount() == 0, "clear selector (11) empties queue");
-    }
-    {
-        // NG onset becomes N: queue display shows n, not ng.
-        auto p = makeProc (0);
-        renderEvents (*p, { noteOnAt (0.0, 24 + cNG), noteOnAt (0.002, 12 + vAH) },
-                     0.05);
-        check (p->getOnsetDisplay() == "n", "NG onset treated as N");
-    }
-    {
         // Closure silence for a single stop onset (ka).
-        auto p = makeProc (0);
-        auto buf = renderEvents (*p,
-            { noteOnAt (0.0, 24 + cK), noteOnAt (0.0, 12 + vAH),
-              noteOnAt (0.10, 60, 0.9f) }, 0.8);
+        auto dsp = makeDsp (0);
+        auto buf = renderDspEvents (*dsp,
+            { sylEv (0.10, 60, syl ({ cK }, vAH, {})) }, 0.8);
         check (statsOf (buf, 0.115, 0.145).rms < 0.02, "ka closure is (near) silent");
         check (statsOf (buf, 0.35, 0.6).rms > 0.05, "ka vowel follows closure");
     }
@@ -673,10 +665,9 @@ int main (int argc, char* argv[])
         const int cons[2] = { cS, cSH };
         for (int i = 0; i < 2; ++i)
         {
-            auto p = makeProc (0);
-            auto buf = renderEvents (*p,
-                { noteOnAt (0.0, 24 + cons[i]), noteOnAt (0.0, 12 + vAH),
-                  noteOnAt (0.10, 60, 0.9f) }, 0.6);
+            auto dsp = makeDsp (0);
+            auto buf = renderDspEvents (*dsp,
+                { sylEv (0.10, 60, syl ({ cons[i] }, vAH, {})) }, 0.6);
             auto mag = magnitudeSpectrum (monoSegment (buf, 0.13, 4096));
             centroid[i] = spectralCentroid (mag, 1000.0, 16000.0);
         }
@@ -685,16 +676,93 @@ int main (int argc, char* argv[])
         check (centroid[0] > centroid[1] + 500.0, "s brighter than sh");
     }
 
-    // --- Coda trigger, cluster window, extension (SPEC 4.2) ---
+    // --- v1.0.1 consonant clarity measurements ---
     {
-        auto p = makeProc (0);
-        // sing: s + ih, then ng selector while the vowel sounds.
-        auto buf = renderEvents (*p,
-            { noteOnAt (0.0, 24 + cS), noteOnAt (0.0, 12 + vIH),
-              noteOnAt (0.05, 60, 0.9f), noteOnAt (0.45, 24 + cNG),
-              noteOffAt (0.50, 60) }, 1.1);
-        check (p->getDebugLastCodaDurationSec() > 0.05f
-               && p->getDebugLastCodaDurationSec() <= 0.40f,
+        check (PluginDSP::burstLength (Cons::CH, false) >= 0.075f
+               && PluginDSP::burstLength (Cons::J, true) >= 0.065f,
+               "affricate frication >= 70 ms");
+        check (PluginDSP::burstLength (Cons::B, true) >= 0.020f
+               && PluginDSP::burstLength (Cons::T, true) >= 0.025f,
+               "coda stop burst audible length");
+        check (PluginDSP::consonantDuration (Cons::TH, false) >= 0.150f
+               && PluginDSP::consonantDuration (Cons::SH, false) >= 0.130f,
+               "th/sh onset lengthened");
+        const float s0 = PluginDSP::fittedClusterSegment (Cons::S, Cons::T, Cons::R, 0);
+        const float s1 = PluginDSP::fittedClusterSegment (Cons::S, Cons::T, Cons::R, 1);
+        const float s2 = PluginDSP::fittedClusterSegment (Cons::S, Cons::T, Cons::R, 2);
+        std::printf ("INFO str fitted %.0f/%.0f/%.0f ms\n",
+                     s0 * 1000.0f, s1 * 1000.0f, s2 * 1000.0f);
+        check (s0 >= 0.070f && s1 >= 0.055f && s2 >= 0.045f
+               && s0 + s1 + s2 <= 0.1805f,
+               "str cluster floors inside 180 ms");
+        const float p0 = PluginDSP::fittedClusterSegment (Cons::S, Cons::P, Cons::R, 0);
+        check (p0 >= 0.070f, "spr first consonant keeps 70 ms");
+    }
+    {
+        // Fricative band separation: centroids of s / sh / th / f.
+        const int cons[4] = { cS, cSH, cTH, cF };
+        const char* names[4] = { "s", "sh", "th", "f" };
+        double cent[4] = {}; double rms[4] = {};
+        for (int i = 0; i < 4; ++i)
+        {
+            auto dsp = makeDsp (0);
+            auto buf = renderDspEvents (*dsp,
+                { sylEv (0.10, 60, syl ({ cons[i] }, vAH, {})) }, 0.6);
+            auto mag = magnitudeSpectrum (monoSegment (buf, 0.13, 4096));
+            cent[i] = spectralCentroid (mag, 1000.0, 16000.0);
+            rms[i] = statsOf (buf, 0.12, 0.22).rms;
+            std::printf ("INFO fricative %s centroid %.0f Hz rms %.3f\n",
+                         names[i], cent[i], rms[i]);
+        }
+        check (cent[0] > cent[1] + 1500.0, "s centroid well above sh");
+        check (cent[1] < 5500.0 && cent[0] < 9500.0,
+               "fricative centroids in speech range (not >10 kHz)");
+        check (rms[2] > rms[3] * 1.10, "th exaggerated above f level");
+        check (rms[1] > 0.05, "sh onset noise audible level"); // after -5.2 dB master trim
+    }
+    {
+        // Coda stop burst at note-off: cab / cat shape. Note-off
+        // at 0.45 s starts the coda closure; burst follows.
+        for (int codaCons : { cB, cT })
+        {
+            auto dsp = makeDsp (0);
+            auto buf = renderDspEvents (*dsp,
+                { sylEv (0.05, 60, syl ({}, vAE, { codaCons })),
+                  offEv (0.45, 60) }, 1.0);
+            const double closureRms = statsOf (buf, 0.48, 0.52).rms;
+            const double burstRms = statsOf (buf, 0.54, 0.58).rms;
+            std::printf ("INFO coda %s closure rms %.3f burst rms %.3f\n",
+                         codaCons == cB ? "b" : "t", closureRms, burstRms);
+            check (burstRms > 0.025 && burstRms > closureRms * 1.8,
+                   codaCons == cB ? "coda b burst audible"
+                                  : "coda t burst audible");
+        }
+    }
+    {
+        // Onset l/r F3 separation mid-glide.
+        float f3[2] = {};
+        const int cons[2] = { cL, cR };
+        for (int i = 0; i < 2; ++i)
+        {
+            auto dsp = makeDsp (0);
+            renderDspEvents (*dsp,
+                { sylEv (0.10, 60, syl ({ cons[i] }, vAH, {})) }, 0.17);
+            f3[i] = dsp->getFormantFreq (2);
+        }
+        std::printf ("INFO onset l F3 %.0f Hz r F3 %.0f Hz\n", f3[0], f3[1]);
+        check (f3[1] < 1950.0f && f3[0] > f3[1] + 500.0f,
+               "onset r F3 low, clear l F3 high");
+    }
+
+    // --- Coda at note-off, extension, queued articulation ---
+    {
+        auto dsp = makeDsp (0);
+        // sing: coda ng sung from note-off, then ends.
+        auto buf = renderDspEvents (*dsp,
+            { sylEv (0.05, 60, syl ({ cS }, vIH, { cNG })),
+              offEv (0.45, 60) }, 1.1);
+        check (dsp->getLastCodaDurationSec() > 0.05f
+               && dsp->getLastCodaDurationSec() <= 0.40f,
                "coda duration recorded and capped");
         check (statsOf (buf, 0.47, 0.58).rms > 0.01,
                "coda keeps sounding after note-off (extension)");
@@ -702,109 +770,377 @@ int main (int argc, char* argv[])
                "coda extension ends (no stuck note)");
     }
     {
-        // text: coda cluster k+s+t appended inside the 120 ms window.
-        auto p = makeProc (0);
-        renderEvents (*p,
-            { noteOnAt (0.0, 24 + cT), noteOnAt (0.0, 12 + vEH),
-              noteOnAt (0.05, 62, 0.9f) }, 0.45);
-        renderEvents (*p,
-            { noteOnAt (0.0, 24 + cK), noteOnAt (0.002, 24 + cS),
-              noteOnAt (0.004, 24 + cT) }, 0.05);
-        check (p->getDebugCodaActive() && p->getDebugOnsetQueueCount() == 0,
-               "coda cluster appends inside window, not next onset");
+        // text: 3-consonant coda within about 400 ms.
+        auto dsp = makeDsp (0);
+        auto buf = renderDspEvents (*dsp,
+            { sylEv (0.05, 62, syl ({ cT }, vEH, { cK, cS, cT })),
+              offEv (0.45, 62) }, 1.3);
         std::printf ("INFO text coda duration %.0f ms\n",
-                     p->getDebugLastCodaDurationSec() * 1000.0f);
-        check (p->getDebugLastCodaDurationSec() <= 0.40f,
+                     dsp->getLastCodaDurationSec() * 1000.0f);
+        check (dsp->getLastCodaDurationSec() <= 0.40f,
                "3-consonant coda within about 400 ms");
-        auto buf = renderEvents (*p, { noteOffAt (0.05, 62) }, 0.9);
-        check (statsOf (buf, 0.75, 0.88).rms < 0.01,
+        check (statsOf (buf, 1.15, 1.28).rms < 0.01,
                "coda cluster extension ends");
     }
     {
-        // Selector after the coda window queues the next onset.
-        auto p = makeProc (0);
-        renderEvents (*p,
-            { noteOnAt (0.0, 12 + vAH), noteOnAt (0.05, 60, 0.9f) }, 0.45);
-        renderEvents (*p, { noteOnAt (0.0, 24 + cT) }, 0.20); // coda t, window passes
-        renderEvents (*p, { noteOnAt (0.0, 24 + cK) }, 0.05);
-        check (p->getDebugOnsetQueueCount() == 1,
-               "selector after coda window queues next onset");
+        // Next syllable during a coda is queued, not lost:
+        // sound (nd coda) then that, overlapping the coda.
+        auto dsp = makeDsp (0);
+        auto buf = renderDspEvents (*dsp,
+            { sylEv (0.05, 57, syl ({ cS }, vAH, { cN, cD }, cW)),
+              offEv (0.55, 57),
+              sylEv (0.60, 55, syl ({ cDH }, vAE, { cT })),
+              offEv (1.30, 55) }, 1.9);
+        check (dsp->getArticulationCount() >= 3,
+               "queued syllable articulates after coda");
+        check (statsOf (buf, 1.0, 1.25).rms > 0.02,
+               "queued syllable vowel sounds");
+        check (statsOf (buf, 1.75, 1.88).rms < 0.01,
+               "queued syllable coda ends");
+    }
+    {
+        // Long hold: coda after 0.85 s, vowel sustains again.
+        auto dsp = makeDsp (0);
+        auto buf = renderDspEvents (*dsp,
+            { sylEv (0.05, 60, syl ({ cS }, vIH, { cNG })),
+              offEv (1.60, 60) }, 2.0);
+        check (statsOf (buf, 1.25, 1.55).rms > 0.02,
+               "long hold sustains vowel after coda");
+        check (statsOf (buf, 1.85, 1.98).rms < 0.01,
+               "long hold ends after note-off");
     }
 
-    // --- Glide and diphthong trajectory (SPEC 4.3 / 3.2) ---
+    // --- Glide and diphthong trajectory ---
     {
-        auto p = makeProc (0);
-        renderEvents (*p,
-            { noteOnAt (0.0, 24 + cM), noteOnAt (0.0, 12 + vAH),
-              noteOnAt (0.05, 62, 0.9f) }, 0.45);
-        const float f2Before = p->getDebugFormantFreq (1);
-        renderEvents (*p, { noteOnAt (0.0, 24 + cY) }, 0.35); // my: ah -> aI
-        const float f2After = p->getDebugFormantFreq (1);
+        auto dsp = makeDsp (0);
+        renderDspEvents (*dsp,
+            { sylEv (0.05, 62, syl ({ cM }, vAH, {}, cY)) }, 0.20);
+        const float f2Before = dsp->getFormantFreq (1);
+        renderDspEvents (*dsp, {}, 0.45);
+        const float f2After = dsp->getFormantFreq (1);
         std::printf ("INFO glide ah+y F2 %.0f -> %.0f Hz\n", f2Before, f2After);
         check (f2After > f2Before + 500.0f, "y glide raises F2 (ah -> aI)");
-        check (! p->getDebugCodaActive(), "y during vowel is glide, not coda");
     }
     {
-        auto p = makeProc (0);
-        renderEvents (*p,
-            { noteOnAt (0.0, 12 + vOU), noteOnAt (0.05, 60, 0.9f) }, 0.12);
-        const float f2Start = p->getDebugFormantFreq (1);
-        renderEvents (*p, {}, 0.7);
-        const float f2End = p->getDebugFormantFreq (1);
+        auto dsp = makeDsp (0);
+        renderDspEvents (*dsp,
+            { sylEv (0.05, 60, syl ({}, vOU, {})) }, 0.12);
+        const float f2Start = dsp->getFormantFreq (1);
+        renderDspEvents (*dsp, {}, 0.7);
+        const float f2End = dsp->getFormantFreq (1);
         std::printf ("INFO diphthong oU F2 %.0f -> %.0f Hz\n", f2Start, f2End);
         check (f2End > f2Start + 80.0f, "oU diphthong glides toward uh");
     }
 
-    // --- Dark l and r-colouring (SPEC 3.1) ---
+    // --- Dark l and r-colouring in coda ---
     {
-        auto p = makeProc (0);
-        renderEvents (*p,
-            { noteOnAt (0.0, 12 + vAH), noteOnAt (0.05, 60, 0.9f) }, 0.45);
-        renderEvents (*p, { noteOnAt (0.0, 24 + cL) }, 0.12);
-        std::printf ("INFO dark l F2 target %.0f Hz\n", p->getDebugFormantTarget (1));
-        check (p->getDebugFormantTarget (1) <= 850.0f, "coda l is dark (low F2)");
+        auto dsp = makeDsp (0);
+        renderDspEvents (*dsp,
+            { sylEv (0.05, 60, syl ({}, vAH, { cL })), offEv (0.45, 60) },
+            0.57);
+        std::printf ("INFO dark l F2 target %.0f Hz\n", dsp->getFormantTarget (1));
+        check (dsp->getFormantTarget (1) <= 850.0f, "coda l is dark (low F2)");
     }
     {
-        auto p = makeProc (0);
-        renderEvents (*p,
-            { noteOnAt (0.0, 12 + vAH), noteOnAt (0.05, 60, 0.9f) }, 0.45);
-        renderEvents (*p, { noteOnAt (0.0, 24 + cR) }, 0.12);
-        std::printf ("INFO r-colour F3 target %.0f Hz\n", p->getDebugFormantTarget (2));
-        check (p->getDebugFormantTarget (2) <= 1750.0f, "coda r drops F3");
+        auto dsp = makeDsp (0);
+        renderDspEvents (*dsp,
+            { sylEv (0.05, 60, syl ({}, vAH, { cR })), offEv (0.45, 60) },
+            0.57);
+        std::printf ("INFO r-colour F3 target %.0f Hz\n", dsp->getFormantTarget (2));
+        check (dsp->getFormantTarget (2) <= 1750.0f, "coda r drops F3");
     }
 
-    // --- Chord rule and legato (SPEC 4.1) ---
+    // --- Lyrics assignment (processor level) ---
     {
-        auto p = makeProc (0);
-        renderEvents (*p,
-            { noteOnAt (0.0, 24 + cS), noteOnAt (0.002, 24 + cT),
-              noteOnAt (0.004, 24 + cR), noteOnAt (0.006, 12 + vI),
-              noteOnAt (0.05, 60, 0.9f) }, 0.30);
-        const int articulations = p->getDebugArticulationCount();
-        auto buf = renderEvents (*p, { noteOnAt (0.0, 64, 0.9f),
-                                       noteOnAt (0.0, 67, 0.9f) }, 0.5);
-        check (p->getDebugArticulationCount() == articulations,
-               "chord additions do not repeat the onset");
-        check (statsOf (buf, 0.2, 0.45).rms > 0.03, "chord sounds");
+        // Sequential (no transport): syllables in order, hyphen
+        // fragments across lines, wrap at the end.
+        P p; p.prepareToPlay (SR, 512);
+        std::vector<Ev> ev;
+        const char* expected[] = { "amazing", "amazing", "amazing",
+                                   "grace", "how" };
+        bool wordsOk = true;
+        double t = 0.05;
+        for (int i = 0; i < 5; ++i)
+        {
+            renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
+                               noteOffAt (0.35, 60) }, 0.45);
+            if (p.getDebugLastSungWord() != expected[i])
+                wordsOk = false;
+            t += 0.45;
+        }
+        check (wordsOk, "lyrics: sequential assignment, amazing = 3 syllables");
+        check (p.getDebugSungSyllableCount() == 5,
+               "lyrics: sung syllable count");
     }
     {
-        auto p = makeProc (0);
-        renderEvents (*p,
-            { noteOnAt (0.0, 12 + vAH), noteOnAt (0.05, 60, 0.9f) }, 0.45);
-        const int articulations = p->getDebugArticulationCount();
-        auto buf = renderEvents (*p,
-            { noteOnAt (0.0, 65, 0.9f), noteOffAt (0.30, 60) }, 0.6);
-        check (p->getDebugArticulationCount() == articulations,
-               "legato pitch change does not re-articulate");
-        check (statsOf (buf, 0.2, 0.5).rms > 0.03, "legato note sounds");
+        // Same pitch repeated (overlap) advances to next syllable.
+        P p; p.prepareToPlay (SR, 512);
+        p.setLyricsText ("amazing grace");
+        renderEvents (p, { noteOnAt (0.0, 60, 0.9f) }, 0.4);
+        renderEvents (p, { noteOnAt (0.0, 60, 0.9f) }, 0.4);
+        renderEvents (p, { noteOnAt (0.0, 60, 0.9f) }, 0.4);
+        check (p.getDebugSungSyllableCount() == 3
+               && p.getDebugLastSungWord() == "amazing",
+               "lyrics: same-pitch repeats advance syllables");
+        renderEvents (p, { noteOnAt (0.0, 62, 0.9f) }, 0.5);
+        check (p.getDebugLastSungWord() == "grace",
+               "lyrics: next note after multi-syllable word is next word");
     }
     {
-        // Breath selector: whispered vowel (noise, no strong pitch).
-        auto p = makeProc (0);
-        auto buf = renderEvents (*p,
-            { noteOnAt (0.0, 10), noteOnAt (0.0, 12 + vAH),
+        // Gap over 300 ms skips the rest of the word.
+        P p; p.prepareToPlay (SR, 512);
+        p.setLyricsText ("amazing grace");
+        renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
+                           noteOffAt (0.3, 60) }, 0.8); // gap 500 ms
+        renderEvents (p, { noteOnAt (0.0, 60, 0.9f) }, 0.4);
+        check (p.getDebugLastSungWord() == "grace",
+               "lyrics: gap over 300 ms skips to next word");
+        // Short gap keeps the next syllable of the same word.
+        P p2; p2.prepareToPlay (SR, 512);
+        p2.setLyricsText ("amazing grace");
+        renderEvents (p2, { noteOnAt (0.0, 60, 0.9f),
+                            noteOffAt (0.3, 60) }, 0.45); // gap 150 ms
+        renderEvents (p2, { noteOnAt (0.0, 60, 0.9f) }, 0.4);
+        check (p2.getDebugLastSungWord() == "amazing"
+               && p2.getDebugLyricSyllableIndex() == 2,
+               "lyrics: short gap keeps next syllable");
+    }
+    {
+        // Chord: simultaneous notes sing one syllable.
+        P p; p.prepareToPlay (SR, 512);
+        auto buf = renderEvents (p,
+            { noteOnAt (0.05, 60, 0.9f), noteOnAt (0.05, 64, 0.85f),
+              noteOnAt (0.05, 67, 0.85f) }, 0.7);
+        check (p.getDebugSungSyllableCount() == 1,
+               "lyrics: chord advances one syllable");
+        check (statsOf (buf, 0.3, 0.65).rms > 0.02, "lyrics: chord sounds");
+    }
+    {
+        // Carry-over (no "|"): syllables flow across bar lines
+        // during continuous playback; the bar change does not
+        // reset to the next line. Transport ppq advances in
+        // <=1-beat steps, as in real playback.
+        P p; p.prepareToPlay (SR, 512);
+        p.setLyricsText ("amazing grace\nhow sweet");
+        auto noteAtPpq = [&] (double ppq)
+        {
+            p.setTransportOverride (ppq, 3, 4, true);
+            renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
+                               noteOffAt (0.4, 60) }, 0.45);
+        };
+        noteAtPpq (0.0); // bar 1: a-
+        noteAtPpq (1.0); // -ma-
+        noteAtPpq (2.0); // -zing
+        noteAtPpq (3.0); // bar 2: grace carries over (not "how")
+        check (p.getDebugLastSungWord() == "grace"
+               && p.getDebugLyricLine() == 0,
+               "lyrics: syllables carry over the bar line");
+        noteAtPpq (4.0); // how (line 2 reached by flow)
+        check (p.getDebugLastSungWord() == "how"
+               && p.getDebugLyricLine() == 1,
+               "lyrics: stream flows into the next line");
+        // Loop fold-back re-anchors to that bar's line head.
+        noteAtPpq (0.0);
+        check (p.getDebugLastSungWord() == "amazing"
+               && p.getDebugLyricLine() == 0
+               && p.getDebugLyricSyllableIndex() == 1,
+               "lyrics: loop fold-back syncs to line head");
+        // Seek forward (>1 beat jump) syncs too.
+        noteAtPpq (3.0 + 3.0); // bar 3 -> line 3 wraps to line 1
+        check (p.getDebugLastSungWord() == "amazing"
+               && p.getDebugLyricLine() == 0,
+               "lyrics: seek forward syncs (wrapping past the end)");
+    }
+    {
+        // Mid-bar playback start syncs to that bar's line head
+        // (which note of the bar it is, is not estimated).
+        P p; p.prepareToPlay (SR, 512);
+        p.setTransportOverride (7.0, 3, 4, true); // bar 3 beat 2
+        renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
+                           noteOffAt (0.4, 60) }, 0.45);
+        check (p.getDebugLyricLine() == 1
+               && p.getDebugLastSungWord() == "grace",
+               "lyrics: mid-bar start sings section head");
+        // Start-bar offset: line 1 at DAW bar 5.
+        P p2; p2.prepareToPlay (SR, 512);
+        p2.setLyricsStartBar (5);
+        p2.setTransportOverride (12.0, 3, 4, true); // bar 5
+        renderEvents (p2, { noteOnAt (0.0, 55, 0.9f),
+                            noteOffAt (0.4, 55) }, 0.45);
+        check (p2.getDebugLyricLine() == 0
+               && p2.getDebugLastSungWord() == "amazing",
+               "lyrics: start-bar offset maps line 1 to that bar");
+    }
+    {
+        // "|" sections map to successive bars: remaining
+        // syllables are discarded at the bar head.
+        P p; p.prepareToPlay (SR, 512);
+        p.setLyricsText ("amazing grace | how sweet | sound that");
+        auto noteAtPpq = [&] (double ppq)
+        {
+            p.setTransportOverride (ppq, 3, 4, true);
+            renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
+                               noteOffAt (0.4, 60) }, 0.45);
+        };
+        noteAtPpq (0.0); // amazing (a-)
+        noteAtPpq (1.0); // -ma-
+        noteAtPpq (3.0); // bar 2 head: -zing/grace discarded
+        check (p.getDebugLastSungWord() == "how"
+               && p.getDebugLyricLine() == 1,
+               "lyrics: bar head discards rest of | section");
+        noteAtPpq (4.0); // sweet
+        noteAtPpq (6.0); // bar 3: sound
+        check (p.getDebugLastSungWord() == "sound"
+               && p.getDebugLyricLine() == 2,
+               "lyrics: | sections follow successive bars");
+        noteAtPpq (9.0); // bar 4: wraps to section 1
+        check (p.getDebugLastSungWord() == "amazing"
+               && p.getDebugLyricLine() == 0,
+               "lyrics: | sections wrap after the last");
+    }
+    {
+        // "|" section sung out early: extra notes melisma and
+        // wait for the bar head.
+        P p; p.prepareToPlay (SR, 512);
+        p.setLyricsText ("grace | how");
+        auto noteAtPpq = [&] (double ppq)
+        {
+            p.setTransportOverride (ppq, 3, 4, true);
+            renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
+                               noteOffAt (0.4, 60) }, 0.45);
+        };
+        noteAtPpq (0.0); // grace
+        const int sung = p.getDebugSungSyllableCount();
+        noteAtPpq (1.0); // extra note: melisma, still bar 1
+        noteAtPpq (2.0); // extra note: melisma
+        check (p.getDebugSungSyllableCount() == sung,
+               "lyrics: extra notes wait (melisma) for bar head");
+        noteAtPpq (3.0); // bar 2: how
+        check (p.getDebugLastSungWord() == "how"
+               && p.getDebugSungSyllableCount() == sung + 1,
+               "lyrics: next | section starts at the bar head");
+        // Sync into a later section on playback start.
+        P p2; p2.prepareToPlay (SR, 512);
+        p2.setLyricsText ("grace | how | sound");
+        p2.setTransportOverride (7.0, 3, 4, true); // bar 3 beat 2
+        renderEvents (p2, { noteOnAt (0.0, 60, 0.9f),
+                            noteOffAt (0.4, 60) }, 0.45);
+        check (p2.getDebugLastSungWord() == "sound"
+               && p2.getDebugLyricLine() == 2,
+               "lyrics: playback start syncs to | section");
+        // Default lyrics: no hyphens, "|" bar markers, the
+        // amazing section spans bars 1-2 ("||"), 14 sections
+        // over 15 bars in total.
+        auto parsed = keisoplug::parseLyrics (keisoplug::defaultLyricsText());
+        int totalSpan = 0;
+        for (int span : parsed.sectionBarSpans) totalSpan += span;
+        check (parsed.hasBarMarkers && parsed.lines.size() == 14
+               && totalSpan == 15
+               && ! keisoplug::defaultLyricsText().containsChar ('-'),
+               "lyrics: default text, 14 sections over 15 bars, no hyphens");
+    }
+    {
+        // Exhausted stream (no "|"): extra note melisma, then
+        // a >300 ms gap wraps to the first syllable.
+        P p; p.prepareToPlay (SR, 512);
+        p.setLyricsText ("grace how");
+        renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
+                           noteOffAt (0.35, 60) }, 0.4);
+        renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
+                           noteOffAt (0.35, 60) }, 0.4);
+        const int sung = p.getDebugSungSyllableCount();
+        renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
+                           noteOffAt (0.35, 60) }, 0.4);
+        check (p.getDebugSungSyllableCount() == sung,
+               "lyrics: extra note after the end is melisma");
+        renderEvents (p, { noteOffAt (0.0, 60) }, 0.5); // gap
+        renderEvents (p, { noteOnAt (0.0, 60, 0.9f) }, 0.4);
+        check (p.getDebugLastSungWord() == "grace",
+               "lyrics: gap after the end wraps to the start");
+    }
+    {
+        // Onset delay after a coda: the next syllable must not
+        // wait for the full coda (was 115-260 ms). Measured
+        // from note-on to the DSP articulation sample.
+        auto delayMs = [] (PluginDSP::SungSyllable first,
+                           PluginDSP::SungSyllable second,
+                           bool overlap)
+        {
+            auto dsp = makeDsp (0);
+            std::vector<DspEv> ev;
+            ev.push_back (sylEv (0.05, 60, first));
+            if (! overlap)
+                ev.push_back (offEv (0.50, 60));
+            const double t2 = overlap ? 0.50 : 0.55;
+            ev.push_back (sylEv (t2, 62, second));
+            renderDspEvents (*dsp, ev, 1.3);
+            return (dsp->getLastSyllableArticulationSample()
+                    - t2 * SR) / SR * 1000.0;
+        };
+        const double dGrace = delayMs (syl ({ cG, cR }, vEI, { cS }),
+                                       syl ({ cH }, vAH, {}, cW), true);
+        const double dSound = delayMs (syl ({ cS }, vAH, { cN, cD }, cW),
+                                       syl ({ cDH }, vAE, { cT }), true);
+        const double dOff = delayMs (syl ({ cG, cR }, vEI, { cS }),
+                                     syl ({ cH }, vAH, {}, cW), false);
+        std::printf ("INFO onset delay after coda: grace %.1f ms, "
+                     "sound %.1f ms, note-off+50ms %.1f ms\n",
+                     dGrace, dSound, dOff);
+        check (dGrace <= 70.0 && dSound <= 70.0 && dOff <= 70.0,
+               "lyrics: next onset not delayed by full coda");
+    }
+    {
+        // No-hyphen amazing carries over the bar line: its 3
+        // syllables land on bar 1 pickup, bar 2 beat 1 and
+        // beat 3, then grace starts bar 3. Transport advances
+        // gradually (continuous playback, no sync jumps).
+        P p; p.prepareToPlay (SR, 512);
+        auto advanceTo = [&] (double ppqFrom, double ppqTo)
+        {
+            for (double q = ppqFrom + 1.0; q < ppqTo; q += 1.0)
+            {
+                p.setTransportOverride (q, 3, 4, true);
+                renderEvents (p, {}, 0.05);
+            }
+            p.setTransportOverride (ppqTo, 3, 4, true);
+        };
+        auto note = [&] (int pitch)
+        {
+            renderEvents (p, { noteOnAt (0.0, pitch, 0.9f),
+                               noteOffAt (0.4, pitch) }, 0.45);
+        };
+        p.setTransportOverride (2.0, 3, 4, true); // bar 1 beat 3
+        note (55); // a-
+        advanceTo (2.0, 3.0);
+        note (60); // -ma- (bar 2 head, not discarded)
+        advanceTo (3.0, 5.0);
+        note (64); // -zing
+        check (p.getDebugLastSungWord() == "amazing"
+               && p.getDebugSungSyllableCount() == 3,
+               "lyrics: amazing 3 syllables across the bar line");
+        advanceTo (5.0, 6.0);
+        note (60); // grace, bar 3 head
+        check (p.getDebugLastSungWord() == "grace"
+               && p.getDebugLyricLine() == 1,
+               "lyrics: grace aligns at bar 3 after amazing");
+    }
+    {
+        // Unknown words: fallback syllable + listed; retired
+        // keyswitch notes are ignored.
+        P p; p.prepareToPlay (SR, 512);
+        p.setLyricsText ("hello grace");
+        auto buf = renderEvents (p,
+            { noteOnAt (0.0, 24, 0.9f), noteOnAt (0.0, 12, 0.9f),
               noteOnAt (0.05, 60, 0.9f) }, 0.7);
-        check (statsOf (buf, 0.2, 0.6).rms > 0.005, "breath syllable sounds (noise)");
+        check (p.getDebugSungSyllableCount() == 1
+               && p.getDebugLastSungWord() == "hello",
+               "lyrics: selector notes ignored, unknown word sung");
+        check (p.getUnknownLyricWords().contains ("hello"),
+               "lyrics: unknown word listed");
+        check (statsOf (buf, 0.3, 0.65).rms > 0.01,
+               "lyrics: fallback syllable sounds");
+        check (keisoplug::dictionaryWords().size() == 22,
+               "lyrics: simple dictionary holds sample-song words only");
     }
 
     // --- Extremes, sample rates, NaN safety ---
@@ -820,12 +1156,11 @@ int main (int argc, char* argv[])
         setParam (*p, P::codaLevelParameterID, 12.0f);
         setParam (*p, P::diphthongParameterID, 100.0f);
         setParam (*p, P::outputParameterID, 12.0f);
-        std::vector<Ev> ev { noteOnAt (0, 24 + cS), noteOnAt (0, 12 + vAE) };
+        std::vector<Ev> ev;
         for (int n = 0; n < 8; ++n)
             ev.push_back (noteOnAt (0.05 + 0.03 * n, 55 + n * 2, 1.0f));
-        ev.push_back (noteOnAt (0.45, 24 + cK));
-        ev.push_back (noteOnAt (0.452, 24 + cS));
-        ev.push_back (noteOnAt (0.454, 24 + cT));
+        ev.push_back (noteOnAt (0.45, 72, 1.0f));
+        ev.push_back (noteOffAt (0.80, 72));
         auto buf = renderEvents (*p, ev, 1.2);
         auto s = statsOf (buf);
         check (s.finite && s.peak < 4.0 && s.rms > 0.01,
@@ -996,6 +1331,37 @@ int main (int argc, char* argv[])
         p2.setStateInformation (state.getData(), (int) state.getSize());
         check (std::abs (getParam (p2, P::grainParameterID) - 44.0f) < 0.01f,
                "state save/restore round-trip");
+        // Lyrics text and start bar round-trip; a pre-lyrics
+        // state (no LyricsState child) still loads with defaults.
+        p.setLyricsText ("grace how\nsweet the");
+        p.setLyricsStartBar (3);
+        juce::MemoryBlock lyricState;
+        p.getStateInformation (lyricState);
+        P p3; p3.prepareToPlay (SR, 512);
+        p3.setStateInformation (lyricState.getData(),
+                                (int) lyricState.getSize());
+        check (p3.getLyricsText() == "grace how\nsweet the"
+               && p3.getLyricsStartBar() == 3,
+               "lyrics state round-trip (text + start bar)");
+        auto xml = P::getXmlFromBinary (lyricState.getData(),
+                                        (int) lyricState.getSize());
+        check (xml != nullptr, "state XML readable for old-state test");
+        if (xml != nullptr)
+        {
+            auto tree = juce::ValueTree::fromXml (*xml);
+            tree.removeChild (tree.getChildWithName ("LyricsState"), nullptr);
+            tree.removeChild (tree.getChildWithName ("ABState"), nullptr);
+            std::unique_ptr<juce::XmlElement> oldXml (tree.createXml());
+            juce::MemoryBlock oldState;
+            P::copyXmlToBinary (*oldXml, oldState);
+            P p4; p4.prepareToPlay (SR, 512);
+            p4.setLyricsText ("grace");
+            p4.setStateInformation (oldState.getData(),
+                                    (int) oldState.getSize());
+            check (std::abs (getParam (p4, P::grainParameterID) - 44.0f) < 0.01f
+                   && p4.getLyricsText() == "grace",
+                   "old state without LyricsState loads, lyrics kept");
+        }
     }
 
     // --- Preset-modified reference (processor level) ---
@@ -1023,8 +1389,17 @@ int main (int argc, char* argv[])
         check (editor != nullptr, "editor created");
         if (editor != nullptr)
         {
-            check (editor->getWidth() == 940 && editor->getHeight() == 560,
-                   "editor size 940x560");
+            check (editor->getWidth() == 940 && editor->getHeight() == 380,
+                   "editor size 940x380 (sound panel closed)");
+            check (editor->getLyricsBounds().getWidth() == 908
+                   && editor->getLyricsBounds().getHeight() == 110,
+                   "lyrics editor 908x110");
+            editor->setSoundPanelOpen (true);
+            check (editor->isSoundPanelOpen() && editor->getHeight() == 608,
+                   "sound panel opens to 940x608");
+            editor->setSoundPanelOpen (false);
+            check (! editor->isSoundPanelOpen() && editor->getHeight() == 380,
+                   "sound panel closes back to 940x380");
             int presenterCalls = 0;
             std::function<void (int)> menuCallback;
             editor->setPresetMenuPresenter (
