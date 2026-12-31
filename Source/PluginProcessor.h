@@ -90,6 +90,13 @@ public:
     // carry over bar lines). "Bar 1 = line 1" is only a sync
     // rule for discontinuous transport jumps. Selector notes
     // below 48 are ignored.
+    // Lyrics text / start bar are NON-parameter state: the
+    // host only re-saves them if told the state changed.
+    // setLyricsText / setLyricsStartBar therefore call
+    // updateHostDisplay (nonParameterStateChanged) on every
+    // real change (v1.2.3; without it Studio One kept the
+    // last captured state and later typing was lost on
+    // project save). Suppressed while restoring state.
     void setLyricsText (const juce::String& text);
     juce::String getLyricsText() const;
     void setLyricsStartBar (int bar); // DAW bar of lyrics line 1
@@ -200,6 +207,7 @@ private:
     juce::String lyricsText;
     std::shared_ptr<const keisoplug::ParsedLyrics> parsedLyrics;
     std::atomic<int> lyricsStartBar { 1 }; // DAW bar 1 = line 1
+    bool restoringState = false; // suppress dirty notify on load
     // Assignment state (audio thread).
     std::atomic<int> lyricLineIndex { 0 };
     std::atomic<int> lyricSyllableIndex { 0 };

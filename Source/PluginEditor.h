@@ -68,6 +68,8 @@ private:
 // text). Each number is the DAW bar at that line's start
 // (keisoplug::lyricLineStartBars); a line repeating the
 // previous line's bar (no "|" since) is drawn dimmer. The
+// The number is Start bar + line index (v1.2.3): "|" is an
+// optional forced-reset marker and does not affect it.
 // y position comes from the line-start caret rectangle, which
 // already includes the scroll offset and points at the first
 // display row of a wrapped line, so numbers track scrolling
@@ -236,6 +238,12 @@ public:
     // only when the current line changes (or on resume), so
     // manually scrolling away mid-line is not fought.
     void updateLyricFollow();
+    // Pushes the lyrics editor's current text (and the
+    // Start bar field) into the processor. Called on focus
+    // loss and by the processor right before it serialises
+    // state (v1.2.3), so a save can never miss the latest
+    // edit even if a change notification was dropped.
+    void flushLyricsToProcessor();
     int getLyricsCurrentLine() const { return lyricsEditor.getCurrentLine(); }
     int getLyricsViewPositionY() { return lyricsEditor.getViewPositionYForTest(); }
     juce::Rectangle<int> getLyricsBounds() const { return lyricsEditor.getBounds(); }

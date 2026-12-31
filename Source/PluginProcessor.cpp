@@ -494,8 +494,10 @@ void ReviChoirENAudioProcessor::handleMidiMessage (const juce::MidiMessage& msg)
 // --- Lyrics mode -------------------------------------------------
 void ReviChoirENAudioProcessor::setLyricsText (const juce::String& text)
 {
+    bool changed = false;
     {
         const juce::ScopedLock lock (lyricsLock);
+        changed = lyricsText != text;
         lyricsText = text;
         parsedLyrics = std::make_shared<const keisoplug::ParsedLyrics> (
             keisoplug::parseLyrics (text));
@@ -504,6 +506,9 @@ void ReviChoirENAudioProcessor::setLyricsText (const juce::String& text)
     lyricSyllableIndex.store (0);
     lyricSyncPending.store (true); // re-anchor at next note
     lyricGapSkipArmed.store (false);
+    if (changed && ! restoringState)
+        updateHostDisplay (ChangeDetails {}
+                               .withNonParameterStateChanged (true));
 }
 juce::String ReviChoirENAudioProcessor::getLyricsText() const
 {
@@ -512,11 +517,15 @@ juce::String ReviChoirENAudioProcessor::getLyricsText() const
 }
 void ReviChoirENAudioProcessor::setLyricsStartBar (int bar)
 {
-    lyricsStartBar.store (juce::jlimit (1, 999, bar));
+    const int clamped = juce::jlimit (1, 999, bar);
+    const bool changed = lyricsStartBar.exchange (clamped) != clamped;
     lyricLineIndex.store (0);
     lyricSyllableIndex.store (0);
     lyricSyncPending.store (true);
     lyricGapSkipArmed.store (false);
+    if (changed && ! restoringState)
+        updateHostDisplay (ChangeDetails {}
+                               .withNonParameterStateChanged (true));
 }
 juce::String ReviChoirENAudioProcessor::getCurrentLyricDisplay() const
 {
@@ -987,6 +996,12 @@ juce::AudioProcessorEditor* ReviChoirENAudioProcessor::createEditor()
 
 void ReviChoirENAudioProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
+    // Belt and braces (v1.2.3): pull the editor's current
+    // text in before serialising, so even an edit whose
+    // change notification was somehow missed is saved.
+    if (auto* editor = dynamic_cast<ReviChoirENAudioProcessorEditor*> (
+            getActiveEditor()))
+        editor->flushLyricsToProcessor();
     if (auto state = apvts.copyState(); state.isValid())
     {
         juce::ValueTree ab ("ABState");
@@ -1022,10 +1037,12 @@ void ReviChoirENAudioProcessor::setStateInformation (const void* data, int size)
         auto lyrics = tree.getChildWithName ("LyricsState");
         if (lyrics.isValid())
         {
+            restoringState = true;
             setLyricsText (lyrics.getProperty ("text",
                                                keisoplug::defaultLyricsText())
                                .toString());
             setLyricsStartBar ((int) lyrics.getProperty ("startBar", 1));
+            restoringState = false;
         }
         apvts.replaceState (tree);
         lastPreset = -1;

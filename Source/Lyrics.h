@@ -596,17 +596,19 @@ inline ParsedLyrics parseLyrics (const juce::String& text)
 inline std::vector<int> lyricLineStartBars (const juce::String& text,
                                             int startBar)
 {
+    // Display only (v1.2.3): the gutter number is simply
+    // Start bar + line index - one number per text line,
+    // empty lines included, whether or not the line has a
+    // "|". "|" is an OPTIONAL forced-reset / section-sync
+    // marker for the singing stream, not something every
+    // line must carry, so it does not enter the numbering
+    // (the default lyrics therefore number 1, 2, 3, ...).
     std::vector<int> bars;
-    int bar = startBar;
-    bars.push_back (bar);
-    for (auto p = text.getCharPointer(); ! p.isEmpty();)
-    {
-        const auto c = p.getAndAdvance();
-        if (c == '|')
-            ++bar;
-        else if (c == '\n')
-            bars.push_back (bar);
-    }
+    int line = 0;
+    bars.push_back (startBar);
+    for (auto ptr = text.getCharPointer(); ! ptr.isEmpty();)
+        if (ptr.getAndAdvance() == '\n')
+            bars.push_back (startBar + ++line);
     return bars;
 }
 
@@ -640,12 +642,15 @@ inline int lyricSectionForBarOffset (const ParsedLyrics& parsed,
 
 // Section to show as "current" in the editor (v1.2.2 follow
 // scroll + gutter highlight), or -1 for none. While the DAW
-// transport is playing and the lyrics have "|" markers, the
-// section is derived from the transport bar (so the view
-// advances at bar heads even in rests, and loop / seek jumps
-// are followed); before the start bar there is none.
-// Otherwise (no transport, stopped, or no markers) it is the
-// section of the last sung syllable, once anything has sung.
+// transport is playing, the current position is derived
+// from the transport bar (so the view advances at bar heads
+// even in rests, and loop / seek jumps are followed); before
+// the start bar there is none. With "|" markers the explicit
+// section sync wins; without them it is one line per bar
+// from the start bar, wrapping after the last line (v1.2.3,
+// "|" is an optional forced-reset marker). Otherwise (no
+// transport / stopped) it is the section of the last sung
+// syllable, once anything has sung.
 inline int lyricCurrentSection (const ParsedLyrics& parsed,
                                 bool transportKnown, bool playing,
                                 double ppqPosition, double beatsPerBar,
@@ -654,14 +659,21 @@ inline int lyricCurrentSection (const ParsedLyrics& parsed,
 {
     if (parsed.lines.empty())
         return -1;
-    if (transportKnown && playing && parsed.hasBarMarkers)
+    if (transportKnown && playing)
     {
         const int barIndex = (int) std::floor (
             ppqPosition / juce::jmax (0.25, beatsPerBar) + 1.0e-6);
         const int barOffset = barIndex - (startBar - 1);
         if (barOffset < 0)
             return -1;
-        return lyricSectionForBarOffset (parsed, barOffset, false);
+        if (parsed.hasBarMarkers)
+            // "|" present: the explicit section sync wins.
+            return lyricSectionForBarOffset (parsed, barOffset, false);
+        // No "|": one line per bar from the start bar,
+        // wrapping after the last line, so follow-scrolling
+        // and the gutter highlight advance through rest bars
+        // too (v1.2.3). parsed.lines are the text lines here.
+        return barOffset % (int) parsed.lines.size();
     }
     if (sungSyllableCount > 0)
         return juce::jlimit (0, (int) parsed.lines.size() - 1,

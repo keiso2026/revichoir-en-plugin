@@ -91,7 +91,7 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     addAndMakeVisible (panicButton);
 
     // --- Lyrics (main control; lines carry over bar lines) ---
-    lyricsCaption.setText ("Lyrics (| = bar line, carry over; kana OK; left numbers = bar)",
+    lyricsCaption.setText ("Lyrics (| = optional reset, carry over; kana OK; left numbers = line)",
                            juce::dontSendNotification);
     lyricsCaption.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
     addAndMakeVisible (lyricsCaption);
@@ -114,6 +114,7 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
         audioProcessor.setLyricsText (lyricsEditor.getText());
         refreshLyricDisplay();
     };
+    lyricsEditor.onFocusLost = [this] { flushLyricsToProcessor(); };
     addAndMakeVisible (lyricsEditor);
     startBarLabel.setText ("Start bar", juce::dontSendNotification);
     startBarLabel.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
@@ -351,6 +352,14 @@ void ReviChoirENAudioProcessorEditor::updateLyricFollow()
         lyricsEditor.followLine (line, false);
         lastFollowedLine = line;
     }
+}
+
+void ReviChoirENAudioProcessorEditor::flushLyricsToProcessor()
+{
+    audioProcessor.setLyricsText (lyricsEditor.getText());
+    const int bar = startBarEditor.getText().getIntValue();
+    if (bar >= 1)
+        audioProcessor.setLyricsStartBar (bar);
 }
 
 void ReviChoirENAudioProcessorEditor::timerCallback()
