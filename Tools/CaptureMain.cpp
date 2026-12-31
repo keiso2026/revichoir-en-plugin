@@ -37,6 +37,43 @@ int main (int argc, char* argv[])
         editor.reset (processor.createEditor());
         editor->setVisible (true);
     }
+    // Optional second argument "scroll": long lyrics scrolled
+    // to the end, to check the bar-number gutter (v1.2.1)
+    // tracks scrolling.
+    if (argc > 2 && juce::String (argv[2]) == "scroll")
+    {
+        juce::String text;
+        for (int i = 0; i < 24; ++i)
+            text += "grace how |\n";
+        text += "see |";
+        processor.setLyricsText (text);
+        editor.reset (processor.createEditor());
+        editor->setVisible (true);
+        for (auto* child : editor->getChildren())
+            if (auto* te = dynamic_cast<juce::TextEditor*> (child))
+                te->moveCaretToEnd (false);
+    }
+    // Optional second argument "follow": long lyrics with the
+    // transport playing at bar 12, to check the playback
+    // follow scroll + gutter highlight (v1.2.2). Lines are
+    // numbered by their bar via distinct words is not possible
+    // with the tiny dictionary, so the gutter numbers carry it.
+    if (argc > 2 && juce::String (argv[2]) == "follow")
+    {
+        juce::String text;
+        for (int i = 0; i < 24; ++i)
+            text += "grace how |\n";
+        text += "see |";
+        processor.setLyricsText (text);
+        editor.reset (processor.createEditor());
+        editor->setVisible (true);
+        processor.setTransportOverride (11 * 3.0, 3, 4, true); // bar 12, 3/4
+        juce::AudioBuffer<float> buf (2, 512);
+        juce::MidiBuffer midi;
+        processor.processBlock (buf, midi);
+        if (auto* ed = dynamic_cast<ReviChoirENAudioProcessorEditor*> (editor.get()))
+            ed->updateLyricFollow();
+    }
     auto image = editor->createComponentSnapshot (editor->getLocalBounds(), false, 2.0f);
     juce::File out = juce::File::getCurrentWorkingDirectory().getChildFile ("ui-capture.png");
     if (argc > 1) out = juce::File (argv[1]);
