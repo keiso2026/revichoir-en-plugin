@@ -24,6 +24,14 @@
   できます（例：「ドレミ | ファソ |」）。拗音は1モーラ、
   促音「っ」・撥音「ん」・長音「ー」はノートを消費しません。
   再生位置（小節同期・持ち越し・「|」区間）の確認に使えます
+- 小節番号ガター（v1.2.1）：歌詞欄の左端に各行が始まる
+  DAW小節番号が出ます（Start bar＋それより前の行の「|」の数。
+  初期歌詞では1, 3, 4, …）。「|」のない行は同じ番号が
+  薄く繰り返されます。Start barを変えると即時追従します
+- 再生追従（v1.2.2）：再生中、現在歌っている行が表示範囲
+  外に出たら歌詞欄が自動でスクロールして追いかけます
+  （現在行の小節番号はアクセント色で強調）。歌詞欄を
+  編集中はスクロールが止まり、編集を終えると再開します
 - 音色はプリセット選択中心で、エンジンとノブは「Sound」
   パネルに隠れています（既定は閉）。Outputは右下常時表示
 - 楽器プラグインのためONチェックボックス／バイパス／Mixはありません
@@ -39,11 +47,13 @@ Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.1.0 simple lyrics mode Mac build succeeded
-(GitHub Actions run #2, artifact ReviChoirEN-macOS).
-v1.2.0 adds hiragana/katakana lyrics input and is verified
-on Linux locally; its GitHub upload and Mac build wait for
-ご主人様's separate instruction.
+Status: v1.2.0 (hiragana/katakana lyrics input) Mac build
+succeeded (GitHub Actions run #3, artifact
+ReviChoirEN-macOS). v1.2.1 adds a bar-number gutter to the
+lyrics editor and v1.2.2 adds playback follow-scrolling
+with a current-line gutter highlight; both are verified on
+Linux locally and wait together for ご主人様's separate
+GitHub upload / Mac build instruction.
 See SPEC.md and PROGRESS.md.
 
 ## MIDI CC
