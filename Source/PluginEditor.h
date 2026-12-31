@@ -60,6 +60,141 @@ private:
     juce::String displayedText;
 };
 
+// Lyrics editor with a bar-number gutter (v1.2.1). The gutter
+// lives INSIDE the editor's 908 px width: a wide left border
+// reserves it, so the window stays 940 and text editing,
+// selection, copy/paste and IME behave exactly as in a stock
+// TextEditor (the numbers are painted, never part of the
+// text). Each number is the DAW bar at that line's start
+// (keisoplug::lyricLineStartBars); a line repeating the
+// previous line's bar (no "|" since) is drawn dimmer. The
+// y position comes from the line-start caret rectangle, which
+// already includes the scroll offset and points at the first
+// display row of a wrapped line, so numbers track scrolling
+// and appear once per text line. The editor timer repaints
+// the gutter strip so scrolling updates it promptly.
+class LyricsTextEditor final : public juce::TextEditor
+{
+public:
+    static constexpr int gutterWidth = 48;
+    LyricsTextEditor()
+    {
+        setBorder (juce::BorderSize<int> (1, gutterWidth, 1, 3));
+    }
+    void setStartBar (int bar)
+    {
+        if (bar != startBar) { startBar = bar; repaint (0, 0, gutterWidth, getHeight()); }
+    }
+    // Current playback line (v1.2.2): its gutter number is
+    // drawn in the accent colour, bold. Body text is NOT
+    // recoloured: per-range text colour in a stock TextEditor
+    // fights selection / IME composition, so the gutter is
+    // the highlight. -1 = none.
+    void setCurrentLine (int line)
+    {
+        if (line != currentLine)
+        {
+            currentLine = line;
+            repaint (0, 0, gutterWidth, getHeight());
+        }
+    }
+    int getCurrentLine() const { return currentLine; }
+    // Scrolls the VIEW only (caret, selection and any IME
+    // composition are untouched) so the given text line is
+    // visible, per keisoplug::lyricFollowScrollDelta: no move
+    // while fully visible or while editing; otherwise the
+    // line lands one line-height below the top. Returns true
+    // if the view actually moved.
+    bool followLine (int line, bool editing)
+    {
+        if (line < 0 || editing)
+            return false;
+        const auto text = getText();
+        int charIndex = 0, seen = 0;
+        while (seen < line && charIndex < text.length())
+            if (text[charIndex++] == '\n')
+                ++seen;
+        if (seen < line)
+            return false;
+        const auto rect = getCaretRectangleForCharIndex (charIndex);
+        const int delta = keisoplug::lyricFollowScrollDelta (
+            rect.getY(), rect.getHeight(), getHeight(), editing);
+        if (delta == 0)
+            return false;
+        if (auto* viewport = findViewport())
+        {
+            const auto pos = viewport->getViewPosition();
+            const int maxY = juce::jmax (0, getTextHeight()
+                                             - viewport->getMaximumVisibleHeight());
+            const int newY = juce::jlimit (0, maxY, pos.y + delta);
+            if (newY == pos.y)
+                return false;
+            viewport->setViewPosition (pos.x, newY);
+            repaint (0, 0, gutterWidth, getHeight());
+            return true;
+        }
+        return false;
+    }
+    int getViewPositionYForTest()
+    {
+        if (auto* viewport = findViewport())
+            return viewport->getViewPositionY();
+        return 0;
+    }
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        juce::TextEditor::paintOverChildren (g);
+        const auto text = getText();
+        const auto bars = keisoplug::lyricLineStartBars (text, startBar);
+        // Character index of each line start.
+        std::vector<int> lineStarts { 0 };
+        for (int i = 0; i < text.length(); ++i)
+            if (text[i] == '\n')
+                lineStarts.push_back (i + 1);
+        g.setColour (juce::Colour (0xff39434f));
+        g.fillRect (gutterWidth - 1, 1, 1, getHeight() - 2);
+        for (size_t line = 0; line < bars.size() && line < lineStarts.size(); ++line)
+        {
+            const auto caret = getCaretRectangleForCharIndex (lineStarts[line]);
+            if (caret.getBottom() <= 0 || caret.getY() >= getHeight())
+                continue;
+            const bool isCurrent = (int) line == currentLine;
+            const bool repeat = line > 0 && bars[line] == bars[line - 1];
+            if (isCurrent)
+            {
+                // Soft accent band behind the number so the
+                // current bar reads at a glance.
+                g.setColour (juce::Colour (0x338fc3e8));
+                g.fillRect (1, caret.getY(), gutterWidth - 2,
+                            caret.getHeight());
+            }
+            g.setFont (juce::FontOptions (12.5f,
+                                          isCurrent ? juce::Font::bold
+                                                    : juce::Font::plain));
+            g.setColour (isCurrent ? juce::Colour (0xff8fc3e8)
+                         : repeat  ? juce::Colour (0xff55636f)
+                                   : juce::Colour (0xff8fa5ba));
+            g.drawText (juce::String (bars[line]),
+                        juce::Rectangle<int> (2, caret.getY(),
+                                              gutterWidth - 10, caret.getHeight()),
+                        juce::Justification::centredRight, false);
+        }
+    }
+private:
+    // The stock TextEditor's internal viewport is its child
+    // component; moving its view position scrolls the display
+    // without touching caret / selection / IME state.
+    juce::Viewport* findViewport()
+    {
+        for (auto* child : getChildren())
+            if (auto* viewport = dynamic_cast<juce::Viewport*> (child))
+                return viewport;
+        return nullptr;
+    }
+    int startBar = 1;
+    int currentLine = -1;
+};
+
 class ReviChoirENAudioProcessorEditor final : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
@@ -91,6 +226,18 @@ public:
     juce::String getDisplayedPresetText() const { return presetBox.getDisplayedText(); }
     void setSoundPanelOpen (bool open);
     bool isSoundPanelOpen() const { return soundPanelOpen; }
+    // Playback follow (v1.2.2): highlights the current
+    // section's gutter number and scrolls the lyrics view to
+    // it when it leaves the visible area. Called by the editor
+    // timer; public so tests / the capture tool can drive the
+    // exact path. While the lyrics editor has keyboard focus
+    // (editing, IME included) scrolling pauses; it resumes on
+    // the first tick after focus leaves. Scrolling happens
+    // only when the current line changes (or on resume), so
+    // manually scrolling away mid-line is not fought.
+    void updateLyricFollow();
+    int getLyricsCurrentLine() const { return lyricsEditor.getCurrentLine(); }
+    int getLyricsViewPositionY() { return lyricsEditor.getViewPositionYForTest(); }
     juce::Rectangle<int> getLyricsBounds() const { return lyricsEditor.getBounds(); }
     using PresetMenuPresenter = std::function<void (juce::PopupMenu, std::function<void (int)>)>;
     void setPresetMenuPresenter (PresetMenuPresenter presenter) { presetMenuPresenter = std::move (presenter); }
@@ -128,7 +275,13 @@ private:
 
     // Lyrics (main control) + current syllable display.
     juce::Label lyricsCaption, currentLyricLabel, unknownLabel, hintLabel;
-    juce::TextEditor lyricsEditor;
+    LyricsTextEditor lyricsEditor;
+    // Follow-scroll state (v1.2.2): cached parse of the editor
+    // text, last line scrolled to, and the editing latch.
+    juce::String followParsedText;
+    keisoplug::ParsedLyrics followParsed;
+    int lastFollowedLine = -1;
+    bool followWasEditing = false;
     juce::Label startBarLabel;
     juce::TextEditor startBarEditor;
     juce::TextButton soundToggleButton { "Sound" };

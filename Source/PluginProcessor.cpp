@@ -600,6 +600,10 @@ void ReviChoirENAudioProcessor::updateTransportForBlock()
     transportPpq = ppq;
     transportBeatsPerBar = juce::jmax (0.25, beatsPerBar);
     transportPlaying = playing;
+    followTransportKnown.store (known);
+    followTransportPlaying.store (playing);
+    followTransportPpq.store (ppq);
+    followBeatsPerBar.store (transportBeatsPerBar);
 }
 
 void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
@@ -656,26 +660,11 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
                > (std::int64_t) (0.300 * currentSampleRate);
 
     // Section for a bar offset, honouring "||" multi-bar
-    // sections. Returns -1 when the bar falls inside a
-    // multi-bar section (not at a section head).
+    // sections (shared with the editor display, v1.2.2).
     auto sectionForBarOffset = [&] (int barOffset, bool headOnly) -> int
     {
-        int totalSpan = 0;
-        for (int i = 0; i < numLines; ++i)
-            totalSpan += i < (int) parsed->sectionBarSpans.size()
-                ? juce::jmax (1, parsed->sectionBarSpans[(size_t) i]) : 1;
-        if (totalSpan <= 0)
-            return 0;
-        int pos = ((barOffset % totalSpan) + totalSpan) % totalSpan;
-        for (int i = 0; i < numLines; ++i)
-        {
-            const int span = i < (int) parsed->sectionBarSpans.size()
-                ? juce::jmax (1, parsed->sectionBarSpans[(size_t) i]) : 1;
-            if (pos < span)
-                return headOnly && pos != 0 ? -1 : i;
-            pos -= span;
-        }
-        return 0;
+        return keisoplug::lyricSectionForBarOffset (*parsed, barOffset,
+                                                    headOnly);
     };
 
     // Sync rule (only on discontinuous transport jumps, flagged

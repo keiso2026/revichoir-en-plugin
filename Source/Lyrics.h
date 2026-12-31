@@ -55,6 +55,10 @@ struct ParsedLyrics
     // Bars each section spans ("||" = previous section spans
     // two bars, for a word carried over the bar line).
     std::vector<int> sectionBarSpans;
+    // Text line (0-based) where each section's first content
+    // sits, for the editor's playback follow-scroll and gutter
+    // highlight (v1.2.2). Display only; parsing is unchanged.
+    std::vector<int> sectionTextLines;
     bool hasBarMarkers = false;
     juce::StringArray unknownWords;
 };
@@ -452,27 +456,43 @@ inline ParsedLyrics parseLyrics (const juce::String& text)
 {
     ParsedLyrics parsed;
     parsed.hasBarMarkers = text.containsChar ('|');
-    juce::StringArray lines;
-    if (parsed.hasBarMarkers)
+    // Segments with their character offset in the source text,
+    // so each section can report the text line it starts on
+    // (display follow, v1.2.2). Splitting mirrors the previous
+    // fromTokens / fromLines behaviour exactly.
+    struct Segment { juce::String text; int offset; };
+    std::vector<Segment> segments;
     {
-        // Sections between "|" markers map to successive bars.
-        // A trailing "|" does not add an extra empty bar; an
-        // empty middle section is an empty bar. Newlines inside
-        // a section are just whitespace, so one bar may span
-        // several display lines and vice versa.
-        lines = juce::StringArray::fromTokens (text, "|", "");
-        while (lines.size() > 1 && lines[lines.size() - 1].trim().isEmpty())
-            lines.remove (lines.size() - 1);
+        const auto separator = parsed.hasBarMarkers ? '|' : '\n';
+        int start = 0;
+        for (int i = 0; i <= text.length(); ++i)
+        {
+            if (i == text.length() || text[i] == separator)
+            {
+                auto seg = text.substring (start, i);
+                if (! parsed.hasBarMarkers && seg.endsWithChar ('\r'))
+                    seg = seg.dropLastCharacters (1); // fromLines parity
+                segments.push_back ({ seg, start });
+                start = i + 1;
+            }
+        }
+        // A trailing "|" / newline does not add an extra empty
+        // bar / line.
+        while (segments.size() > 1
+               && segments.back().text.trim().isEmpty())
+            segments.pop_back();
     }
-    else
+    auto textLineAt = [&text] (int offset)
     {
-        lines = juce::StringArray::fromLines (text);
-        // A trailing newline does not add an extra line.
-        while (lines.size() > 1 && lines[lines.size() - 1].trim().isEmpty())
-            lines.remove (lines.size() - 1);
-    }
-    for (const auto& lineText : lines)
+        int line = 0;
+        for (int i = 0; i < offset && i < text.length(); ++i)
+            if (text[i] == '\n')
+                ++line;
+        return line;
+    };
+    for (const auto& segment : segments)
     {
+        const auto& lineText = segment.text;
         if (parsed.hasBarMarkers && lineText.trim().isEmpty()
             && ! parsed.lines.empty())
         {
@@ -547,13 +567,134 @@ inline ParsedLyrics parseLyrics (const juce::String& text)
         }
         parsed.lines.push_back (std::move (line));
         parsed.sectionBarSpans.push_back (1);
+        // Text line of the section's first non-whitespace
+        // character (a section may begin with a newline, e.g.
+        // "amazing ||\ngrace how |": grace is on the next line).
+        int firstContent = segment.offset;
+        while (firstContent < segment.offset + lineText.length()
+               && juce::CharacterFunctions::isWhitespace (text[firstContent]))
+            ++firstContent;
+        parsed.sectionTextLines.push_back (textLineAt (firstContent));
     }
     if (parsed.lines.empty())
     {
         parsed.lines.push_back (LyricLine {});
         parsed.sectionBarSpans.push_back (1);
+        parsed.sectionTextLines.push_back (0);
     }
     return parsed;
+}
+
+// Bar number at the start of each TEXT line, for the editor
+// gutter (v1.2.1): startBar plus the number of "|" markers in
+// all previous lines ("|" = one bar, "||" = two, several "|"
+// on one line advance that many bars). Lines without "|" do
+// not advance the bar, so consecutive lines may repeat the
+// same number; empty lines count as lines. A trailing newline
+// yields a final empty line, matching the editor. Display
+// only: parsing and sync are unchanged.
+inline std::vector<int> lyricLineStartBars (const juce::String& text,
+                                            int startBar)
+{
+    std::vector<int> bars;
+    int bar = startBar;
+    bars.push_back (bar);
+    for (auto p = text.getCharPointer(); ! p.isEmpty();)
+    {
+        const auto c = p.getAndAdvance();
+        if (c == '|')
+            ++bar;
+        else if (c == '\n')
+            bars.push_back (bar);
+    }
+    return bars;
+}
+
+// Section for a bar offset from the start bar, honouring
+// "||" multi-bar sections and wrapping after the last
+// section. headOnly returns -1 when the bar falls inside a
+// multi-bar section (not at a section head). This is the
+// exact mapping the processor's sync / bar-head alignment
+// uses, shared here so the editor display cannot drift.
+inline int lyricSectionForBarOffset (const ParsedLyrics& parsed,
+                                     int barOffset, bool headOnly)
+{
+    const int numLines = (int) parsed.lines.size();
+    int totalSpan = 0;
+    for (int i = 0; i < numLines; ++i)
+        totalSpan += i < (int) parsed.sectionBarSpans.size()
+            ? juce::jmax (1, parsed.sectionBarSpans[(size_t) i]) : 1;
+    if (totalSpan <= 0)
+        return 0;
+    int pos = ((barOffset % totalSpan) + totalSpan) % totalSpan;
+    for (int i = 0; i < numLines; ++i)
+    {
+        const int span = i < (int) parsed.sectionBarSpans.size()
+            ? juce::jmax (1, parsed.sectionBarSpans[(size_t) i]) : 1;
+        if (pos < span)
+            return headOnly && pos != 0 ? -1 : i;
+        pos -= span;
+    }
+    return 0;
+}
+
+// Section to show as "current" in the editor (v1.2.2 follow
+// scroll + gutter highlight), or -1 for none. While the DAW
+// transport is playing and the lyrics have "|" markers, the
+// section is derived from the transport bar (so the view
+// advances at bar heads even in rests, and loop / seek jumps
+// are followed); before the start bar there is none.
+// Otherwise (no transport, stopped, or no markers) it is the
+// section of the last sung syllable, once anything has sung.
+inline int lyricCurrentSection (const ParsedLyrics& parsed,
+                                bool transportKnown, bool playing,
+                                double ppqPosition, double beatsPerBar,
+                                int startBar, int lastSungSection,
+                                int sungSyllableCount)
+{
+    if (parsed.lines.empty())
+        return -1;
+    if (transportKnown && playing && parsed.hasBarMarkers)
+    {
+        const int barIndex = (int) std::floor (
+            ppqPosition / juce::jmax (0.25, beatsPerBar) + 1.0e-6);
+        const int barOffset = barIndex - (startBar - 1);
+        if (barOffset < 0)
+            return -1;
+        return lyricSectionForBarOffset (parsed, barOffset, false);
+    }
+    if (sungSyllableCount > 0)
+        return juce::jlimit (0, (int) parsed.lines.size() - 1,
+                             lastSungSection);
+    return -1;
+}
+
+// Text line (0-based) a section starts on, clamped.
+inline int lyricSectionTextLine (const ParsedLyrics& parsed, int section)
+{
+    if (section < 0 || parsed.sectionTextLines.empty())
+        return -1;
+    return parsed.sectionTextLines[
+        (size_t) juce::jmin (section,
+                             (int) parsed.sectionTextLines.size() - 1)];
+}
+
+// Follow-scroll decision (v1.2.2), pure for testing. Given
+// the current line's top / height in editor coordinates and
+// the visible height, returns the pixels to add to the view
+// Y offset: 0 while the line is fully visible (no jitter),
+// 0 while the user is editing (never lose their place), and
+// otherwise the delta that puts the line one line-height
+// below the top (second row, one context line above it).
+// The caller clamps the resulting view offset to its range.
+inline int lyricFollowScrollDelta (int lineTop, int lineHeight,
+                                   int viewHeight, bool editing)
+{
+    if (editing || lineHeight <= 0 || viewHeight <= 0)
+        return 0;
+    if (lineTop >= 0 && lineTop + lineHeight <= viewHeight)
+        return 0;
+    return lineTop - lineHeight;
 }
 
 inline juce::StringArray dictionaryWords()

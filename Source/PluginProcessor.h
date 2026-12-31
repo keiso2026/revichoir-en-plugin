@@ -96,6 +96,31 @@ public:
     int getLyricsStartBar() const { return lyricsStartBar.load(); }
     juce::String getCurrentLyricDisplay() const;
     juce::StringArray getUnknownLyricWords() const;
+    // Editor follow-scroll / gutter highlight (v1.2.2): the
+    // last transport position seen in processBlock, plus the
+    // last sung section, so the editor can derive the current
+    // section with keisoplug::lyricCurrentSection(). Display
+    // only; assignment and sync are unchanged.
+    struct LyricFollowState
+    {
+        bool transportKnown = false;
+        bool playing = false;
+        double ppqPosition = 0.0;
+        double beatsPerBar = 4.0;
+        int lastSungSection = 0;
+        int sungSyllableCount = 0;
+    };
+    LyricFollowState getLyricFollowState() const
+    {
+        LyricFollowState s;
+        s.transportKnown = followTransportKnown.load();
+        s.playing = followTransportPlaying.load();
+        s.ppqPosition = followTransportPpq.load();
+        s.beatsPerBar = followBeatsPerBar.load();
+        s.lastSungSection = lyricLineIndex.load();
+        s.sungSyllableCount = sungSyllableCount.load();
+        return s;
+    }
     void panic() { panicRequested.store (true); }
     // Test / offline-render transport override (used only when
     // the host provides no playhead position).
@@ -199,6 +224,11 @@ private:
     double transportPpq = 0.0;
     double transportBeatsPerBar = 4.0;
     bool transportPlaying = false;
+    // Mirrors of the above for the editor (v1.2.2 follow).
+    std::atomic<bool> followTransportKnown { false };
+    std::atomic<bool> followTransportPlaying { false };
+    std::atomic<double> followTransportPpq { 0.0 };
+    std::atomic<double> followBeatsPerBar { 4.0 };
     bool lastTransportPlaying = false;
     double lastTransportPpq = -1.0e18;
     std::atomic<bool> transportOverrideSet { false };

@@ -91,7 +91,7 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     addAndMakeVisible (panicButton);
 
     // --- Lyrics (main control; lines carry over bar lines) ---
-    lyricsCaption.setText ("Lyrics (| = bar line, carry over; kana OK)",
+    lyricsCaption.setText ("Lyrics (| = bar line, carry over; kana OK; left numbers = bar)",
                            juce::dontSendNotification);
     lyricsCaption.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
     addAndMakeVisible (lyricsCaption);
@@ -106,6 +106,7 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     lyricsEditor.setColour (juce::TextEditor::outlineColourId,
                             juce::Colour (0xff5c718a));
     lyricsEditor.setColour (juce::TextEditor::focusedOutlineColourId, accentBlue);
+    lyricsEditor.setStartBar (audioProcessor.getLyricsStartBar());
     lyricsEditor.setText (audioProcessor.getLyricsText(),
                           juce::dontSendNotification);
     lyricsEditor.onTextChange = [this]
@@ -130,7 +131,10 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     {
         const int bar = startBarEditor.getText().getIntValue();
         if (bar >= 1)
+        {
             audioProcessor.setLyricsStartBar (bar);
+            lyricsEditor.setStartBar (bar); // gutter follows at once
+        }
     };
     addAndMakeVisible (startBarEditor);
     currentLyricLabel.setFont (juce::FontOptions (17.0f, juce::Font::bold));
@@ -143,8 +147,8 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     unknownLabel.setColour (juce::Label::textColourId,
                             juce::Colour (0xffe08a8a));
     addAndMakeVisible (unknownLabel);
-    hintLabel.setText ("Notes sing the next syllable (kana: 1 mora "
-                       "= 1 note); | aligns to the bar head.",
+    hintLabel.setText ("View follows playback (paused while editing); "
+                       "kana: 1 mora = 1 note.",
                        juce::dontSendNotification);
     hintLabel.setFont (juce::FontOptions (11.5f));
     hintLabel.setColour (juce::Label::textColourId, juce::Colours::grey);
@@ -316,17 +320,56 @@ void ReviChoirENAudioProcessorEditor::setSoundPanelOpen (bool open)
     setSize (940, open ? 608 : 380);
 }
 
+void ReviChoirENAudioProcessorEditor::updateLyricFollow()
+{
+    const auto text = lyricsEditor.getText();
+    if (text != followParsedText)
+    {
+        followParsedText = text;
+        followParsed = keisoplug::parseLyrics (text);
+    }
+    const auto state = audioProcessor.getLyricFollowState();
+    const int section = keisoplug::lyricCurrentSection (
+        followParsed, state.transportKnown, state.playing,
+        state.ppqPosition, state.beatsPerBar,
+        audioProcessor.getLyricsStartBar(),
+        state.lastSungSection, state.sungSyllableCount);
+    const int line = keisoplug::lyricSectionTextLine (followParsed, section);
+    lyricsEditor.setCurrentLine (line);
+    // Editing = the lyrics editor holds keyboard focus (IME
+    // composition happens under the same focus). While
+    // editing, never scroll; on the first tick after focus
+    // leaves, re-evaluate and scroll if the current line is
+    // out of view.
+    const bool editing = lyricsEditor.hasKeyboardFocus (true);
+    const bool resumed = followWasEditing && ! editing;
+    followWasEditing = editing;
+    if (editing || line < 0)
+        return;
+    if (line != lastFollowedLine || resumed)
+    {
+        lyricsEditor.followLine (line, false);
+        lastFollowedLine = line;
+    }
+}
+
 void ReviChoirENAudioProcessorEditor::timerCallback()
 {
     updateABButtons();
     refreshEngineButtons();
     refreshLyricDisplay();
+    updateLyricFollow();
     // State restore while the editor is open: follow the
     // processor's lyrics unless the user is typing.
     if (! lyricsEditor.hasKeyboardFocus (true)
         && lyricsEditor.getText() != audioProcessor.getLyricsText())
         lyricsEditor.setText (audioProcessor.getLyricsText(),
                               juce::dontSendNotification);
+    // Gutter: follow Start bar restores and keep the numbers
+    // glued to the text while scrolling.
+    lyricsEditor.setStartBar (audioProcessor.getLyricsStartBar());
+    lyricsEditor.repaint (0, 0, LyricsTextEditor::gutterWidth,
+                          lyricsEditor.getHeight());
     if (! startBarEditor.hasKeyboardFocus (true)
         && startBarEditor.getText().getIntValue()
                != audioProcessor.getLyricsStartBar())
