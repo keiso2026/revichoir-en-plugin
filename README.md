@@ -19,6 +19,11 @@
   進みます。和音は同じ音節を一緒に歌います
 - 発音辞書は試作としてAmazing Grace 1番の単語のみ内蔵。
   辞書にない単語は赤字で表示され「la」で代用発音します
+- かな入力（v1.2.0）：歌詞欄にひらがな／カタカナでも書けます。
+  1モーラ＝1音節でノートに順に割り当て、英単語と混在も
+  できます（例：「ドレミ | ファソ |」）。拗音は1モーラ、
+  促音「っ」・撥音「ん」・長音「ー」はノートを消費しません。
+  再生位置（小節同期・持ち越し・「|」区間）の確認に使えます
 - 音色はプリセット選択中心で、エンジンとノブは「Sound」
   パネルに隠れています（既定は閉）。Outputは右下常時表示
 - 楽器プラグインのためONチェックボックス／バイパス／Mixはありません
@@ -34,11 +39,11 @@ Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.0.0 Mac build succeeded (GitHub Actions run #1,
-artifact ReviChoirEN-macOS). v1.1.0 simple lyrics mode
-(including the v1.0.1 consonant-clarity revision) is a local
-trial verified on Linux; its GitHub upload and Mac build wait
-for ご主人様's separate instruction.
+Status: v1.1.0 simple lyrics mode Mac build succeeded
+(GitHub Actions run #2, artifact ReviChoirEN-macOS).
+v1.2.0 adds hiragana/katakana lyrics input and is verified
+on Linux locally; its GitHub upload and Mac build wait for
+ご主人様's separate instruction.
 See SPEC.md and PROGRESS.md.
 
 ## MIDI CC
