@@ -341,9 +341,12 @@ const MelodyNote amazingMelody[] = {
 // Renders the melody through the processor with the default
 // lyrics, feeding bar positions via the transport override.
 // Playback starts at bar 1 beat 3 (the pickup), t = 0.10 s.
-juce::AudioBuffer<float> renderAmazing (bool blockChord)
+juce::AudioBuffer<float> renderAmazing (bool blockChord,
+                                        const juce::String& lyrics = {})
 {
     P p; p.prepareToPlay (SR, 512);
+    if (lyrics.isNotEmpty())
+        p.setLyricsText (lyrics);
     const double secPerBeat = 60.0 / 90.0;
     std::vector<Ev> ev;
     for (const auto& n : amazingMelody)
@@ -407,8 +410,30 @@ int renderSamples (const juce::File& dir)
     };
     write ("amazing-grace-lyrics.wav", renderAmazing (false));
     write ("amazing-grace-lyrics-chords.wav", renderAmazing (true));
+    // Kana version of the same song (v1.2.0): same melody and
+    // bar sections, lyrics written in kana for position checks.
+    // Kana position-check text: 1 mora per note, sections
+    // matching the melody bars (3 notes over bars 1-2, then
+    // 2 notes per bar), so bar alignment is easy to hear.
+    const auto kanaLyrics = juce::String::fromUTF8 (
+        "\xe3\x83\x89\xe3\x83\xac\xe3\x83\x9f ||\n"
+        "\xe3\x83\x95\xe3\x82\xa1\xe3\x82\xbd |\n"
+        "\xe3\x83\xa9\xe3\x82\xb7 |\n"
+        "\xe3\x83\x89\xe3\x83\xac |\n"
+        "\xe3\x83\x9f\xe3\x83\x95\xe3\x82\xa1 |\n"
+        "\xe3\x82\xbd\xe3\x83\xa9 |\n"
+        "\xe3\x82\xb7\xe3\x83\x89 |\n"
+        "\xe3\x83\xac\xe3\x83\x9f |\n"
+        "\xe3\x83\x95\xe3\x82\xa1\xe3\x82\xbd |\n"
+        "\xe3\x83\xa9\xe3\x82\xb7 |\n"
+        "\xe3\x83\x89\xe3\x83\xac |\n"
+        "\xe3\x83\x9f\xe3\x83\x95\xe3\x82\xa1 |\n"
+        "\xe3\x82\xbd\xe3\x83\xa9 |\n"
+        "\xe3\x82\xb7\xe3\x83\xbc |");
+    write ("amazing-grace-kana.wav", renderAmazing (false, kanaLyrics));
+    write ("amazing-grace-kana-chords.wav", renderAmazing (true, kanaLyrics));
     std::printf ("%d sample files written\n", written);
-    return written == 2 ? 0 : 1;
+    return written == 4 ? 0 : 1;
 }
 
 // Renders a slice of an example MIDI file (melody only; lyrics
@@ -1362,6 +1387,102 @@ int main (int argc, char* argv[])
                    && p4.getLyricsText() == "grace",
                    "old state without LyricsState loads, lyrics kept");
         }
+    }
+
+    // --- Kana lyrics (v1.2.0): 1 mora = 1 syllable ---
+    {
+        using namespace keisoplug;
+        auto sylCount = [] (const ParsedLyrics& p)
+        {
+            int n = 0;
+            for (const auto& l : p.lines) n += (int) l.syllables.size();
+            return n;
+        };
+        const auto doremi = parseLyrics (juce::String::fromUTF8 (
+            "\xe3\x83\x89\xe3\x83\xac\xe3\x83\x9f\xe3\x83\x95\xe3\x82\xa1"
+            "\xe3\x82\xbd\xe3\x83\xa9\xe3\x82\xb7\xe3\x83\x89")); // doremifasorashido
+        check (sylCount (doremi) == 8
+               && doremi.lines[0].syllables[0].onset[0] == Cons::D
+               && doremi.lines[0].syllables[1].onset[0] == Cons::R
+               && doremi.lines[0].syllables[6].onset[0] == Cons::SH,
+               "kana: katakana scale = 8 morae, ra-row = r, shi = sh");
+        const auto yoon = parseLyrics (juce::String::fromUTF8 (
+            "\xe3\x81\x8d\xe3\x82\x83\xe3\x81\x97\xe3\x82\x85\xe3\x81\xa1"
+            "\xe3\x82\x87\xe3\x81\x98")); // kya shu cho ji
+        check (sylCount (yoon) == 4
+               && yoon.lines[0].syllables[0].onsetCount == 2
+               && yoon.lines[0].syllables[0].onset[1] == Cons::Y
+               && yoon.lines[0].syllables[1].onset[0] == Cons::SH
+               && yoon.lines[0].syllables[2].onset[0] == Cons::CH
+               && yoon.lines[0].syllables[3].onset[0] == Cons::J,
+               "kana: yoon is one mora (kya/shu/cho/ji)");
+        const auto sokuon = parseLyrics (juce::String::fromUTF8 (
+            "\xe3\x81\x8c\xe3\x81\xa3\xe3\x81\x93\xe3\x81\x86")); // gakkou
+        check (sylCount (sokuon) == 3
+               && sokuon.lines[0].syllables[0].codaCount == 1
+               && sokuon.lines[0].syllables[0].coda[0] == Cons::K,
+               "kana: sokuon closes previous syllable, no note consumed");
+        const auto hatsuon = parseLyrics (juce::String::fromUTF8 (
+            "\xe3\x81\x8b\xe3\x82\x93\xe3\x81\x98")); // kanji
+        check (sylCount (hatsuon) == 2
+               && hatsuon.lines[0].syllables[0].codaCount == 1
+               && hatsuon.lines[0].syllables[0].coda[0] == Cons::NG,
+               "kana: moraic n is an ng coda, no note consumed");
+        const auto choon = parseLyrics (juce::String::fromUTF8 (
+            "\xe3\x82\xb9\xe3\x82\xa4\xe3\x83\xbc\xe3\x83\x88")); // suiito
+        check (sylCount (choon) == 3,
+               "kana: long mark consumes no note");
+        const auto small = parseLyrics (juce::String::fromUTF8 (
+            "\xe3\x81\xb5\xe3\x82\xa1\xe3\x81\xa6\xe3\x81\x83\xe3\x81\x86"
+            "\xe3\x81\x83\xe3\x83\xb4\xe3\x82\xa1")); // fa ti wi va
+        check (sylCount (small) == 4
+               && small.lines[0].syllables[0].onset[0] == Cons::F
+               && small.lines[0].syllables[0].vowel == lyricvowel::AH
+               && small.lines[0].syllables[2].onset[0] == Cons::W
+               && small.lines[0].syllables[3].onset[0] == Cons::V,
+               "kana: small-vowel combos (fa/ti/wi/va)");
+        const auto particles = parseLyrics (juce::String::fromUTF8 (
+            "\xe3\x82\x92\xe3\x81\xaf\xe3\x81\xb8")); // wo ha he
+        check (sylCount (particles) == 3
+               && particles.lines[0].syllables[0].onsetCount == 0
+               && particles.lines[0].syllables[0].vowel == lyricvowel::AW
+               && particles.lines[0].syllables[1].onset[0] == Cons::H
+               && particles.lines[0].syllables[2].onset[0] == Cons::H,
+               "kana: wo=o, ha=ha, he=he (as written)");
+        const auto mixed = parseLyrics (juce::String::fromUTF8 (
+            "\xe3\x81\x82\xe3\x82\x81\xe3\x81\x84\xe3\x81\x98\xe3\x82\x93"
+            "\xe3\x81\x90 || grace how |")); // ameijingu || grace how |
+        check (mixed.lines.size() == 2
+               && mixed.lines[0].syllables.size() == 5
+               && mixed.lines[1].syllables.size() == 2
+               && mixed.sectionBarSpans[0] == 2
+               && mixed.unknownWords.isEmpty(),
+               "kana: mixed kana/English with | and || sections");
+        const auto unknown = parseLyrics (juce::String::fromUTF8 (
+            "hello \xe3\x81\x82"));
+        check (unknown.unknownWords.size() == 1
+               && unknown.unknownWords[0] == "hello"
+               && sylCount (unknown) == 2,
+               "kana: unknown English still falls back, kana unaffected");
+        // Processor: kana advances one mora per note even after
+        // a >300 ms gap (no word-skip inside kana).
+        P p; p.prepareToPlay (SR, 512);
+        p.setLyricsText (juce::String::fromUTF8 (
+            "\xe3\x81\x82\xe3\x81\x84\xe3\x81\x86\xe3\x81\x88")); // a i u e
+        for (int i = 0; i < 4; ++i)
+            renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
+                               noteOffAt (0.3, 60) }, 0.85);
+        check (p.getDebugSungSyllableCount() == 4
+               && p.getDebugLastSungWord() == juce::String::fromUTF8 ("\xe3\x81\x88"),
+               "kana: gap over 300 ms does not skip morae");
+        // Kana state round-trip.
+        juce::MemoryBlock kanaState;
+        p.getStateInformation (kanaState);
+        P p2; p2.prepareToPlay (SR, 512);
+        p2.setStateInformation (kanaState.getData(),
+                                (int) kanaState.getSize());
+        check (p2.getLyricsText() == p.getLyricsText(),
+               "kana: lyrics text state round-trip");
     }
 
     // --- Preset-modified reference (processor level) ---
