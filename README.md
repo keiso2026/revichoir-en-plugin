@@ -11,10 +11,13 @@
   PAF（波形整形＋位相整列キャリア）
 - リリックモード（v1.1.0）：歌詞欄に英文を打ち、メロディの
   ノート1つごとに次の音節を歌います。音節は小節を跨いで
-  持ち越します。「|」は小節線で、区間が順に小節に対応し
-  小節頭で位置を合わせます（「||」は2小節分。単語はそのまま
-  書き、ハイフン分割は不要です）。DAWの1小節目が歌詞の
-  最初の区間（Start barで変更可）。複数音節の単語は次の
+  持ち越します。「|」は強制的に位置をリセットしたいときに
+  入れる任意の記号で、必ず入れる必要はありません。入れた
+  区間は順に小節に対応し小節頭で位置を合わせます
+  （「||」は2小節分。単語はそのまま書き、ハイフン分割は
+  不要です）。入れなくても行番号と再生追従は行単位で
+  進みます。DAWの1小節目が歌詞の最初の区間／行
+  （Start barで変更可）。複数音節の単語は次の
   ノートが次の音節、300msを超える間が空いたら次の単語へ
   進みます。和音は同じ音節を一緒に歌います
 - 発音辞書は試作としてAmazing Grace 1番の単語のみ内蔵。
@@ -24,10 +27,14 @@
   できます（例：「ドレミ | ファソ |」）。拗音は1モーラ、
   促音「っ」・撥音「ん」・長音「ー」はノートを消費しません。
   再生位置（小節同期・持ち越し・「|」区間）の確認に使えます
-- 小節番号ガター（v1.2.1）：歌詞欄の左端に各行が始まる
-  DAW小節番号が出ます（Start bar＋それより前の行の「|」の数。
-  初期歌詞では1, 3, 4, …）。「|」のない行は同じ番号が
-  薄く繰り返されます。Start barを変えると即時追従します
+- 行番号ガター（v1.2.1、v1.2.3で表示調整）：歌詞欄の左端に
+  行番号が出ます（Start bar＋行位置で、初期歌詞では
+  1, 2, 3, …）。「|」の有無にかかわらず行ごとに1ずつ
+  増え、空行も1行として数えます。Start barを変えると
+  即時追従します
+- 歌詞の保存（v1.2.3）：歌詞欄とStart barの編集はホストへ
+  状態変更として通知され、プロジェクト保存で最後の状態が
+  そのまま復元されます
 - 再生追従（v1.2.2）：再生中、現在歌っている行が表示範囲
   外に出たら歌詞欄が自動でスクロールして追いかけます
   （現在行の小節番号はアクセント色で強調）。歌詞欄を
@@ -47,13 +54,14 @@ Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.2.0 (hiragana/katakana lyrics input) Mac build
-succeeded (GitHub Actions run #3, artifact
-ReviChoirEN-macOS). v1.2.1 adds a bar-number gutter to the
-lyrics editor and v1.2.2 adds playback follow-scrolling
-with a current-line gutter highlight; both are verified on
-Linux locally and wait together for ご主人様's separate
-GitHub upload / Mac build instruction.
+Status: v1.2.2 (bar-number gutter + playback
+follow-scrolling) Mac build succeeded (GitHub Actions
+run #4, artifact ReviChoirEN-macOS). v1.2.3 fixes lyrics
+not being saved with the project (the host was never told
+the non-parameter state had changed) and makes gutter
+numbers count lines without "|" as one bar each; verified
+on Linux locally, waiting for ご主人様's separate GitHub
+upload / Mac build instruction.
 See SPEC.md and PROGRESS.md.
 
 ## MIDI CC
@@ -164,6 +172,19 @@ done
    - Outputの音量感（プリセット切替でOutputが変わらないこと）
 
 ## Changelog
+
+### v1.2.3
+
+- Fix lyrics (and Start bar) not being saved with the
+  project: they are non-parameter state, and edits now
+  notify the host (nonParameterStateChanged) so it
+  re-saves the current text; the editor text is also
+  flushed into the processor right before serialising.
+- Gutter numbers are Start bar + line index, increasing
+  by one per line whether or not the line has "|"
+  ("|" is an optional forced-reset marker). Playback
+  follow also works without "|": one line per bar from
+  the start bar. With "|", section sync takes precedence.
 
 ### v1.1.0
 
