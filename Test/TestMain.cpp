@@ -1485,6 +1485,129 @@ int main (int argc, char* argv[])
                "kana: lyrics text state round-trip");
     }
 
+    // --- Bar-number gutter calculation (v1.2.1) ---
+    {
+        using keisoplug::lyricLineStartBars;
+        const auto bars = lyricLineStartBars (keisoplug::defaultLyricsText(), 1);
+        check (bars.size() == 14 && bars[0] == 1 && bars[1] == 3
+               && bars[2] == 4 && bars[13] == 15,
+               "gutter: default lyrics bars 1,3,4,...,15 (|| spans 2)");
+        const auto shifted = lyricLineStartBars (keisoplug::defaultLyricsText(), 5);
+        check (shifted[0] == 5 && shifted[1] == 7 && shifted[2] == 8,
+               "gutter: Start bar 5 shifts numbers to 5,7,8,...");
+        const auto multi = lyricLineStartBars ("a | b | c |\nd |\n", 1);
+        check (multi.size() == 3 && multi[0] == 1 && multi[1] == 4
+               && multi[2] == 5,
+               "gutter: several | on one line advance several bars");
+        const auto noBars = lyricLineStartBars ("one\n\ntwo\nthree |", 1);
+        check (noBars.size() == 4 && noBars[0] == 1 && noBars[1] == 1
+               && noBars[2] == 1 && noBars[3] == 1,
+               "gutter: lines without | (incl. empty) repeat the bar");
+        const auto afterEmpty = lyricLineStartBars ("a |\n\nb |", 10);
+        check (afterEmpty.size() == 3 && afterEmpty[0] == 10
+               && afterEmpty[1] == 11 && afterEmpty[2] == 11,
+               "gutter: empty line counted, keeps current bar");
+    }
+
+    // --- Playback follow scroll (v1.2.2) ---
+    {
+        using namespace keisoplug;
+        const auto parsed = parseLyrics (defaultLyricsText());
+        check (parsed.sectionTextLines.size() == 14
+               && parsed.sectionTextLines[0] == 0
+               && parsed.sectionTextLines[1] == 1
+               && parsed.sectionTextLines[13] == 13,
+               "follow: default sections map to text lines 0..13");
+        const auto mixed = parseLyrics ("grace | how |\nsweet the\nsound |");
+        check (mixed.sectionTextLines.size() == 3
+               && mixed.sectionTextLines[0] == 0
+               && mixed.sectionTextLines[1] == 0
+               && mixed.sectionTextLines[2] == 1,
+               "follow: several sections per line / section over lines");
+        // 3/4: beatsPerBar = 3. Bar 1-2 = amazing (||), bar 3
+        // = grace how, bar 10 = section 8, loop back to bar 1.
+        check (lyricCurrentSection (parsed, true, true, 0.0, 3.0, 1, 0, 0) == 0
+               && lyricCurrentSection (parsed, true, true, 3.0, 3.0, 1, 0, 0) == 0
+               && lyricCurrentSection (parsed, true, true, 6.0, 3.0, 1, 0, 0) == 1,
+               "follow: transport bar gives section (|| spans 2 bars)");
+        check (lyricCurrentSection (parsed, true, true, 27.0, 3.0, 1, 0, 0) == 8
+               && lyricCurrentSection (parsed, true, true, 0.0, 3.0, 1, 8, 9) == 0,
+               "follow: seek jump and loop fold-back give new section");
+        check (lyricCurrentSection (parsed, true, true, 0.0, 3.0, 5, 0, 0) == -1
+               && lyricCurrentSection (parsed, true, true, 12.0, 3.0, 5, 0, 0) == 0,
+               "follow: before Start bar none, at Start bar section 0");
+        check (lyricCurrentSection (parsed, false, false, 0.0, 4.0, 1, 3, 0) == -1
+               && lyricCurrentSection (parsed, false, false, 0.0, 4.0, 1, 3, 5) == 3
+               && lyricCurrentSection (parsed, true, false, 27.0, 3.0, 1, 3, 5) == 3,
+               "follow: no transport / stopped uses last sung section");
+        check (lyricFollowScrollDelta (40, 20, 110, false) == 0
+               && lyricFollowScrollDelta (200, 20, 110, false) == 180
+               && lyricFollowScrollDelta (-50, 20, 110, false) == -70
+               && lyricFollowScrollDelta (100, 20, 110, false) == 80
+               && lyricFollowScrollDelta (200, 20, 110, true) == 0,
+               "follow: visible/editing no scroll, else 2nd row");
+    }
+    {
+        // Editor integration: transport at bar 20 of 25 lines
+        // scrolls the view, caret/selection untouched; loop
+        // back to bar 1 scrolls home; editing pauses follow.
+        P p; p.prepareToPlay (SR, 512);
+        juce::String text;
+        for (int i = 0; i < 24; ++i)
+            text += "grace how |\n";
+        text += "see |";
+        p.setLyricsText (text);
+        std::unique_ptr<juce::AudioProcessorEditor> editorBase (p.createEditor());
+        auto* editor = dynamic_cast<ReviChoirENAudioProcessorEditor*> (editorBase.get());
+        juce::TextEditor* lyricsEd = nullptr;
+        if (editor != nullptr)
+            for (auto* child : editor->getChildren())
+                if (auto* te = dynamic_cast<juce::TextEditor*> (child))
+                    if (te->getHeight() == 110)
+                        lyricsEd = te;
+        check (editor != nullptr && lyricsEd != nullptr,
+               "follow editor: created with lyrics editor");
+        if (editor != nullptr && lyricsEd != nullptr)
+        {
+            juce::AudioBuffer<float> buf (2, 512);
+            juce::MidiBuffer midi;
+            auto playBar = [&] (int bar)
+            {
+                p.setTransportOverride ((bar - 1) * 3.0, 3, 4, true);
+                buf.clear();
+                p.processBlock (buf, midi);
+                editor->updateLyricFollow();
+            };
+            lyricsEd->setCaretPosition (5);
+            playBar (20);
+            check (editor->getLyricsCurrentLine() == 19
+                   && editor->getLyricsViewPositionY() > 0,
+                   "follow editor: bar 20 scrolls to line 20");
+            check (lyricsEd->getCaretPosition() == 5,
+                   "follow editor: caret not moved by scroll");
+            const int yAt20 = editor->getLyricsViewPositionY();
+            playBar (20);
+            check (editor->getLyricsViewPositionY() == yAt20,
+                   "follow editor: same line visible, no re-scroll");
+            playBar (1);
+            check (editor->getLyricsCurrentLine() == 0
+                   && editor->getLyricsViewPositionY() == 0,
+                   "follow editor: loop to bar 1 scrolls home");
+            lyricsEd->grabKeyboardFocus();
+            const bool editing = lyricsEd->hasKeyboardFocus (true);
+            playBar (20);
+            check (! editing || editor->getLyricsViewPositionY() == 0,
+                   "follow editor: editing pauses follow scroll");
+            if (editing)
+            {
+                juce::Component::unfocusAllComponents();
+                editor->updateLyricFollow();
+                check (editor->getLyricsViewPositionY() > 0,
+                       "follow editor: focus loss resumes follow");
+            }
+        }
+    }
+
     // --- Preset-modified reference (processor level) ---
     {
         P p; p.prepareToPlay (SR, 512);
