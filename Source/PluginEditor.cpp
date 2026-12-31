@@ -91,7 +91,7 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     addAndMakeVisible (panicButton);
 
     // --- Lyrics (main control; lines carry over bar lines) ---
-    lyricsCaption.setText ("Lyrics (| = bar line, syllables carry over)",
+    lyricsCaption.setText ("Lyrics (| = bar line, carry over; kana OK)",
                            juce::dontSendNotification);
     lyricsCaption.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
     addAndMakeVisible (lyricsCaption);
@@ -143,8 +143,8 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     unknownLabel.setColour (juce::Label::textColourId,
                             juce::Colour (0xffe08a8a));
     addAndMakeVisible (unknownLabel);
-    hintLabel.setText ("Notes sing the next syllable; | aligns "
-                       "to the bar head; gap > 300 ms skips a word.",
+    hintLabel.setText ("Notes sing the next syllable (kana: 1 mora "
+                       "= 1 note); | aligns to the bar head.",
                        juce::dontSendNotification);
     hintLabel.setFont (juce::FontOptions (11.5f));
     hintLabel.setColour (juce::Label::textColourId, juce::Colours::grey);

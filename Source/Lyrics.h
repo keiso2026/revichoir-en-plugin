@@ -5,7 +5,9 @@
 #include <vector>
 
 // =====================================================================
-// ReviChoir EN simple lyrics mode (v1.1.0 trial).
+// ReviChoir EN simple lyrics mode (v1.1.0 trial; kana input
+// added in v1.2.0 so playback-position behaviour can be checked
+// in Japanese before the English dictionary grows).
 //
 // The keyswitch phoneme input of v1.0.x is retired: the user
 // types English lyrics and each melody note sings the next
@@ -195,6 +197,255 @@ inline void appendFallback (LyricLine& line, const juce::String& word,
     s.unknown = true;
     line.syllables.push_back (s);
 }
+
+// -----------------------------------------------------------------
+// Kana input (v1.2.0): hiragana / katakana, one mora = one
+// syllable, mixed freely with English words. Pronunciation is
+// mapped onto the existing English phoneme set (approximations):
+// vowels a=ah i=i u=oo e=eh o=aw; ra-row = English r; shi=sh,
+// chi=ch, tsu=t+s, ji=j, fu=f, wo=o, ha=ha, he=he (particle
+// readings wa/e are NOT applied, so each kana reads as written).
+// Yoon (kya/shu/cho...) is one mora; small-vowel combos
+// (fa/ti/we...) override the vowel. Sokuon (small tsu) does not
+// consume a note: it closes the previous syllable with the next
+// consonant (geminate). Moraic n does not consume a note either:
+// it becomes an "ng" coda on the previous syllable. The long
+// mark (choon) does not consume a note; the vowel already
+// sustains until note-off. Each mora gets its own word index,
+// so the >300 ms gap word-skip never skips inside kana text:
+// notes always advance one mora, which is what makes kana
+// handy for checking playback position.
+// -----------------------------------------------------------------
+inline bool isKanaChar (juce::juce_wchar c)
+{
+    return (c >= 0x3041 && c <= 0x3096)      // hiragana
+        || (c >= 0x30A1 && c <= 0x30F6)      // katakana
+        || c == 0x30FC;                      // long mark
+}
+
+inline juce::juce_wchar toHiragana (juce::juce_wchar c)
+{
+    if (c >= 0x30A1 && c <= 0x30F6)
+        c = (juce::juce_wchar) (c - 0x60);
+    if (c == 0x3095) return 0x304B; // small ka -> ka
+    if (c == 0x3096) return 0x3051; // small ke -> ke
+    return c;
+}
+
+struct KanaBase
+{
+    Cons onset[2];
+    int onsetCount;
+    int vowel;
+    bool iColumn; // can take yoon (small ya/yu/yo)
+};
+
+inline bool kanaBase (juce::juce_wchar c, KanaBase& out)
+{
+    using C = Cons;
+    namespace V = lyricvowel;
+    auto set = [&] (Cons o, int vowel, bool iCol = false)
+    { out = { { o, C::None }, o == C::None ? 0 : 1, vowel, iCol }; return true; };
+    switch (c)
+    {
+        case 0x3042: return set (C::None, V::AH); // a
+        case 0x3044: return set (C::None, V::I, true); // i
+        case 0x3046: return set (C::None, V::OO); // u
+        case 0x3048: return set (C::None, V::EH); // e
+        case 0x304A: return set (C::None, V::AW); // o
+        case 0x304B: return set (C::K, V::AH); case 0x304D: return set (C::K, V::I, true);
+        case 0x304F: return set (C::K, V::OO); case 0x3051: return set (C::K, V::EH);
+        case 0x3053: return set (C::K, V::AW);
+        case 0x304C: return set (C::G, V::AH); case 0x304E: return set (C::G, V::I, true);
+        case 0x3050: return set (C::G, V::OO); case 0x3052: return set (C::G, V::EH);
+        case 0x3054: return set (C::G, V::AW);
+        case 0x3055: return set (C::S, V::AH); case 0x3057: return set (C::SH, V::I, true);
+        case 0x3059: return set (C::S, V::OO); case 0x305B: return set (C::S, V::EH);
+        case 0x305D: return set (C::S, V::AW);
+        case 0x3056: return set (C::Z, V::AH); case 0x3058: return set (C::J, V::I, true);
+        case 0x305A: return set (C::Z, V::OO); case 0x305C: return set (C::Z, V::EH);
+        case 0x305E: return set (C::Z, V::AW);
+        case 0x305F: return set (C::T, V::AH); case 0x3061: return set (C::CH, V::I, true);
+        case 0x3064: out = { { C::T, C::S }, 2, V::OO, false }; return true; // tsu
+        case 0x3066: return set (C::T, V::EH); case 0x3068: return set (C::T, V::AW);
+        case 0x3060: return set (C::D, V::AH); case 0x3062: return set (C::J, V::I, true);
+        case 0x3065: return set (C::Z, V::OO); case 0x3067: return set (C::D, V::EH);
+        case 0x3069: return set (C::D, V::AW);
+        case 0x306A: return set (C::N, V::AH); case 0x306B: return set (C::N, V::I, true);
+        case 0x306C: return set (C::N, V::OO); case 0x306D: return set (C::N, V::EH);
+        case 0x306E: return set (C::N, V::AW);
+        case 0x306F: return set (C::H, V::AH); case 0x3072: return set (C::H, V::I, true);
+        case 0x3075: return set (C::F, V::OO); case 0x3078: return set (C::H, V::EH);
+        case 0x307B: return set (C::H, V::AW);
+        case 0x3070: return set (C::B, V::AH); case 0x3073: return set (C::B, V::I, true);
+        case 0x3076: return set (C::B, V::OO); case 0x3079: return set (C::B, V::EH);
+        case 0x307C: return set (C::B, V::AW);
+        case 0x3071: return set (C::P, V::AH); case 0x3074: return set (C::P, V::I, true);
+        case 0x3077: return set (C::P, V::OO); case 0x307A: return set (C::P, V::EH);
+        case 0x307D: return set (C::P, V::AW);
+        case 0x307E: return set (C::M, V::AH); case 0x307F: return set (C::M, V::I, true);
+        case 0x3080: return set (C::M, V::OO); case 0x3081: return set (C::M, V::EH);
+        case 0x3082: return set (C::M, V::AW);
+        case 0x3084: return set (C::Y, V::AH); case 0x3086: return set (C::Y, V::OO);
+        case 0x3088: return set (C::Y, V::AW);
+        case 0x3089: return set (C::R, V::AH); case 0x308A: return set (C::R, V::I, true);
+        case 0x308B: return set (C::R, V::OO); case 0x308C: return set (C::R, V::EH);
+        case 0x308D: return set (C::R, V::AW);
+        case 0x308F: return set (C::W, V::AH); case 0x3090: return set (C::W, V::I);
+        case 0x3091: return set (C::W, V::EH); case 0x3092: return set (C::None, V::AW);
+        case 0x3094: return set (C::V, V::OO); // vu
+        // Small vowels / small ya-yu-yo standing alone.
+        case 0x3041: return set (C::None, V::AH); case 0x3043: return set (C::None, V::I);
+        case 0x3045: return set (C::None, V::OO); case 0x3047: return set (C::None, V::EH);
+        case 0x3049: return set (C::None, V::AW);
+        case 0x3083: return set (C::Y, V::AH); case 0x3085: return set (C::Y, V::OO);
+        case 0x3087: return set (C::Y, V::AW);
+        default: return false;
+    }
+}
+
+inline int smallVowelOf (juce::juce_wchar c)
+{
+    namespace V = lyricvowel;
+    switch (c)
+    {
+        case 0x3041: return V::AH; case 0x3043: return V::I;
+        case 0x3045: return V::OO; case 0x3047: return V::EH;
+        case 0x3049: return V::AW;
+        default: return -1;
+    }
+}
+
+// Appends the syllables of one kana run. wordIndex advances by
+// one per mora (see the gap-skip note above).
+inline void appendKanaRun (LyricLine& line, const juce::String& run,
+                           int& wordIndex)
+{
+    std::vector<juce::juce_wchar> chars;
+    for (auto p = run.getCharPointer(); ! p.isEmpty();)
+        chars.push_back (toHiragana (p.getAndAdvance()));
+    bool geminate = false;
+    juce::String geminateMark;
+    auto lastKanaSyllable = [&] () -> LyricSyllable*
+    {
+        return line.syllables.empty() ? nullptr : &line.syllables.back();
+    };
+    for (size_t i = 0; i < chars.size(); ++i)
+    {
+        const auto c = chars[i];
+        if (c == 0x3063) // small tsu: closure, no note consumed
+        {
+            geminate = true;
+            geminateMark = juce::String::charToString (run[i < run.length()
+                ? (int) i : run.length() - 1]);
+            continue;
+        }
+        if (c == 0x3093) // moraic n: "ng" coda, no note consumed
+        {
+            if (auto* prev = lastKanaSyllable())
+            {
+                if (prev->codaCount < 3)
+                    prev->coda[(size_t) prev->codaCount++] = Cons::NG;
+                prev->word += juce::String::charToString (
+                    run[(int) juce::jmin (i, (size_t) run.length() - 1)]);
+            }
+            else
+            {
+                LyricSyllable s;
+                s.vowel = lyricvowel::SCHWA;
+                s.coda[0] = Cons::NG;
+                s.codaCount = 1;
+                s.word = juce::String::charToString (run[(int) i]);
+                s.wordIndex = wordIndex++;
+                line.syllables.push_back (s);
+            }
+            geminate = false;
+            continue;
+        }
+        if (c == 0x30FC) // long mark: no note consumed
+        {
+            if (auto* prev = lastKanaSyllable())
+                prev->word += juce::String::charToString (c);
+            else
+            {
+                LyricSyllable s;
+                s.vowel = lyricvowel::AH;
+                s.word = juce::String::charToString (c);
+                s.wordIndex = wordIndex++;
+                line.syllables.push_back (s);
+            }
+            continue;
+        }
+        KanaBase base;
+        if (! kanaBase (c, base))
+            continue; // unsupported kana (iteration marks etc.): skip
+        juce::String display = juce::String::charToString (
+            run[(int) juce::jmin (i, (size_t) run.length() - 1)]);
+        int vowel = base.vowel;
+        std::array<Cons, 3> onset {};
+        int onsetCount = 0;
+        for (int j = 0; j < base.onsetCount; ++j)
+            onset[(size_t) onsetCount++] = base.onset[j];
+        // Yoon / small-vowel combination with the next kana.
+        if (i + 1 < chars.size())
+        {
+            const auto next = chars[i + 1];
+            const bool smallY = next == 0x3083 || next == 0x3085
+                             || next == 0x3087;
+            if (smallY && base.iColumn)
+            {
+                vowel = next == 0x3083 ? lyricvowel::AH
+                      : next == 0x3085 ? lyricvowel::OO : lyricvowel::AW;
+                const auto o0 = onsetCount > 0 ? onset[0] : Cons::None;
+                if (o0 != Cons::SH && o0 != Cons::CH && o0 != Cons::J
+                    && onsetCount < 3)
+                    onset[(size_t) onsetCount++] = Cons::Y;
+                display += juce::String::charToString (
+                    run[(int) juce::jmin (i + 1, (size_t) run.length() - 1)]);
+                ++i;
+            }
+            else if (smallVowelOf (next) >= 0
+                     && base.vowel != smallVowelOf (next))
+            {
+                vowel = smallVowelOf (next);
+                // wi/we/wo and ye gain their glide onset.
+                if (onsetCount == 0 && c == 0x3046)
+                    onset[(size_t) onsetCount++] = Cons::W;
+                else if (onsetCount == 0 && c == 0x3044)
+                    onset[(size_t) onsetCount++] = Cons::Y;
+                display += juce::String::charToString (
+                    run[(int) juce::jmin (i + 1, (size_t) run.length() - 1)]);
+                ++i;
+            }
+        }
+        if (geminate)
+        {
+            // Close the previous syllable with this consonant.
+            if (auto* prev = lastKanaSyllable())
+            {
+                const auto o0 = onsetCount > 0 ? onset[0] : Cons::T;
+                if (prev->codaCount < 3)
+                    prev->coda[(size_t) prev->codaCount++] = o0;
+            }
+            display = geminateMark + display;
+            geminate = false;
+        }
+        LyricSyllable s;
+        s.onset = onset;
+        s.onsetCount = onsetCount;
+        s.vowel = vowel;
+        s.word = display;
+        s.wordIndex = wordIndex++;
+        line.syllables.push_back (s);
+    }
+    if (geminate)
+    {
+        // Trailing small tsu: close the last syllable with t.
+        if (auto* prev = lastKanaSyllable())
+            if (prev->codaCount < 3)
+                prev->coda[(size_t) prev->codaCount++] = Cons::T;
+    }
+}
 } // namespace lyricdetail
 
 inline ParsedLyrics parseLyrics (const juce::String& text)
@@ -238,33 +489,61 @@ inline ParsedLyrics parseLyrics (const juce::String& text)
             const auto token = lyricdetail::cleanToken (raw);
             if (token.isEmpty())
                 continue;
-            if (token.containsChar ('-'))
+            // Split into kana / non-kana runs so English and
+            // kana can mix with or without spaces between them.
+            std::vector<juce::String> runs;
+            std::vector<bool> runIsKana;
+            for (auto p = token.getCharPointer(); ! p.isEmpty();)
             {
-                // Hyphen-split: each chunk is one syllable chunk,
-                // looked up on its own.
-                auto chunks = juce::StringArray::fromTokens (token, "-", "");
-                chunks.removeEmptyStrings();
-                for (const auto& chunk : chunks)
+                const auto c = p.getAndAdvance();
+                const bool kana = lyricdetail::isKanaChar (c);
+                if (runs.empty() || runIsKana.back() != kana)
                 {
-                    if (const auto* entry = lyricdetail::lookup (chunk))
-                        lyricdetail::appendSyllables (line, *entry, token, wordIndex);
-                    else
+                    runs.push_back (juce::String());
+                    runIsKana.push_back (kana);
+                }
+                runs.back() += juce::String::charToString (c);
+            }
+            for (size_t r = 0; r < runs.size(); ++r)
+            {
+                const auto& part = runs[r];
+                if (runIsKana[r])
+                {
+                    lyricdetail::appendKanaRun (line, part, wordIndex);
+                    continue;
+                }
+                if (part.containsChar ('-'))
+                {
+                    // Hyphen-split: each chunk is one syllable
+                    // chunk, looked up on its own.
+                    auto chunks = juce::StringArray::fromTokens (part, "-", "");
+                    chunks.removeEmptyStrings();
+                    for (const auto& chunk : chunks)
                     {
-                        lyricdetail::appendFallback (line, token, wordIndex);
-                        parsed.unknownWords.addIfNotAlreadyThere (chunk);
+                        if (const auto* entry = lyricdetail::lookup (chunk))
+                            lyricdetail::appendSyllables (line, *entry, part, wordIndex);
+                        else
+                        {
+                            lyricdetail::appendFallback (line, part, wordIndex);
+                            parsed.unknownWords.addIfNotAlreadyThere (chunk);
+                        }
                     }
                 }
+                else if (const auto* entry = lyricdetail::lookup (part))
+                {
+                    lyricdetail::appendSyllables (line, *entry, part, wordIndex);
+                }
+                else if (part.containsOnly ("abcdefghijklmnopqrstuvwxyz0123456789"))
+                {
+                    lyricdetail::appendFallback (line, part, wordIndex);
+                    parsed.unknownWords.addIfNotAlreadyThere (part);
+                }
+                else
+                {
+                    continue; // punctuation-only run: ignore
+                }
+                ++wordIndex;
             }
-            else if (const auto* entry = lyricdetail::lookup (token))
-            {
-                lyricdetail::appendSyllables (line, *entry, token, wordIndex);
-            }
-            else
-            {
-                lyricdetail::appendFallback (line, token, wordIndex);
-                parsed.unknownWords.addIfNotAlreadyThere (token);
-            }
-            ++wordIndex;
         }
         parsed.lines.push_back (std::move (line));
         parsed.sectionBarSpans.push_back (1);
