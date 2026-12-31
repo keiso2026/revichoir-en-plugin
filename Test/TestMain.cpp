@@ -1489,24 +1489,29 @@ int main (int argc, char* argv[])
     {
         using keisoplug::lyricLineStartBars;
         const auto bars = lyricLineStartBars (keisoplug::defaultLyricsText(), 1);
-        check (bars.size() == 14 && bars[0] == 1 && bars[1] == 3
-               && bars[2] == 4 && bars[13] == 15,
-               "gutter: default lyrics bars 1,3,4,...,15 (|| spans 2)");
+        check (bars.size() == 14 && bars[0] == 1 && bars[1] == 2
+               && bars[2] == 3 && bars[13] == 14,
+               "gutter: default lyrics number 1,2,3,... per line (v1.2.3)");
         const auto shifted = lyricLineStartBars (keisoplug::defaultLyricsText(), 5);
-        check (shifted[0] == 5 && shifted[1] == 7 && shifted[2] == 8,
-               "gutter: Start bar 5 shifts numbers to 5,7,8,...");
+        check (shifted[0] == 5 && shifted[1] == 6 && shifted[2] == 7,
+               "gutter: Start bar 5 shifts numbers to 5,6,7,...");
         const auto multi = lyricLineStartBars ("a | b | c |\nd |\n", 1);
-        check (multi.size() == 3 && multi[0] == 1 && multi[1] == 4
-               && multi[2] == 5,
-               "gutter: several | on one line advance several bars");
+        check (multi.size() == 3 && multi[0] == 1 && multi[1] == 2
+               && multi[2] == 3,
+               "gutter: | does not affect numbering, one per line");
         const auto noBars = lyricLineStartBars ("one\n\ntwo\nthree |", 1);
-        check (noBars.size() == 4 && noBars[0] == 1 && noBars[1] == 1
-               && noBars[2] == 1 && noBars[3] == 1,
-               "gutter: lines without | (incl. empty) repeat the bar");
+        check (noBars.size() == 4 && noBars[0] == 1 && noBars[1] == 2
+               && noBars[2] == 3 && noBars[3] == 4,
+               "gutter: lines without | number 1,2,3,... (v1.2.3)");
         const auto afterEmpty = lyricLineStartBars ("a |\n\nb |", 10);
         check (afterEmpty.size() == 3 && afterEmpty[0] == 10
-               && afterEmpty[1] == 11 && afterEmpty[2] == 11,
-               "gutter: empty line counted, keeps current bar");
+               && afterEmpty[1] == 11 && afterEmpty[2] == 12,
+               "gutter: empty line counted as one line (v1.2.3)");
+        const auto kanaLines = lyricLineStartBars (
+            juce::String::fromUTF8 ("\n\n\n\n\n\xe3\x82\xa6\xe3\x82\xb5\xe3\x82\xae\n"), 1);
+        check (kanaLines.size() == 7 && kanaLines[0] == 1
+               && kanaLines[5] == 6 && kanaLines[6] == 7,
+               "gutter: blank lines then kana line numbers 1..7");
     }
 
     // --- Playback follow scroll (v1.2.2) ---
@@ -1540,6 +1545,16 @@ int main (int argc, char* argv[])
                && lyricCurrentSection (parsed, false, false, 0.0, 4.0, 1, 3, 5) == 3
                && lyricCurrentSection (parsed, true, false, 27.0, 3.0, 1, 3, 5) == 3,
                "follow: no transport / stopped uses last sung section");
+        const auto noMarker = parseLyrics ("one\ntwo\nthree\nfour");
+        check (! noMarker.hasBarMarkers
+               && lyricCurrentSection (noMarker, true, true, 0.0, 4.0, 1, 0, 0) == 0
+               && lyricCurrentSection (noMarker, true, true, 8.0, 4.0, 1, 0, 0) == 2
+               && lyricCurrentSection (noMarker, true, true, 16.0, 4.0, 1, 0, 0) == 0
+               && lyricCurrentSection (noMarker, true, true, 4.0, 4.0, 3, 0, 0) == -1
+               && lyricCurrentSection (noMarker, true, true, 12.0, 4.0, 3, 0, 0) == 1,
+               "follow: no | transport bar -> line, wraps, start bar");
+        check (lyricSectionTextLine (noMarker, 2) == 2,
+               "follow: no | section is its text line");
         check (lyricFollowScrollDelta (40, 20, 110, false) == 0
                && lyricFollowScrollDelta (200, 20, 110, false) == 180
                && lyricFollowScrollDelta (-50, 20, 110, false) == -70
@@ -1697,6 +1712,121 @@ int main (int argc, char* argv[])
             check (std::abs (getParam (p, P::grainParameterID) - 23.0f) < 0.01f,
                    "editor: A/B switch away and back keeps A's edit");
         }
+    }
+
+    // --- Lyrics save/restore through the editor (v1.2.3) ---
+    // Regression: lyrics are non-parameter state, and nothing
+    // told the host they had changed, so Studio One saved the
+    // last captured state (the first few typed characters)
+    // and later edits were lost. These tests drive the real
+    // editor text field and assert (a) every edit notifies
+    // the host via nonParameterStateChanged, (b) a state
+    // saved right after editing - focus never leaving the
+    // field - restores the exact text, newlines included.
+    {
+        struct DirtyListener final : juce::AudioProcessorListener
+        {
+            int nonParamChanges = 0;
+            void audioProcessorParameterChanged (juce::AudioProcessor*,
+                                                 int, float) override {}
+            void audioProcessorChanged (juce::AudioProcessor*,
+                                        const ChangeDetails& d) override
+            {
+                if (d.nonParameterStateChanged)
+                    ++nonParamChanges;
+            }
+        };
+        P p; p.prepareToPlay (SR, 512);
+        DirtyListener listener;
+        p.addListener (&listener);
+        // createEditorIfNeeded registers the active editor,
+        // like a host does, so the pre-save flush can find it.
+        std::unique_ptr<juce::AudioProcessorEditor> editorBase (p.createEditorIfNeeded());
+        auto* editor = dynamic_cast<ReviChoirENAudioProcessorEditor*> (editorBase.get());
+        juce::TextEditor* lyricsEd = nullptr;
+        juce::TextEditor* startBarEd = nullptr;
+        if (editor != nullptr)
+            for (auto* child : editor->getChildren())
+                if (auto* te = dynamic_cast<juce::TextEditor*> (child))
+                    (te->getHeight() == 110 ? lyricsEd : startBarEd) = te;
+        check (editor != nullptr && lyricsEd != nullptr && startBarEd != nullptr,
+               "save: editor with lyrics + start bar fields");
+        if (editor != nullptr && lyricsEd != nullptr && startBarEd != nullptr)
+        {
+            // Type like the user: blank lines, then kana, then
+            // more lines - several separate edits, no focus loss.
+            const auto usagi = juce::String::fromUTF8 (
+                "\xe3\x82\xa6\xe3\x82\xb5\xe3\x82\xae"); // katakana 3 chars
+            const auto line2 = juce::String::fromUTF8 (
+                "\xe3\x82\xaa\xe3\x82\xa4\xe3\x82\xb7"); // next line
+            lyricsEd->setText ("\n\n\n\n\n", true);
+            lyricsEd->moveCaretToEnd();
+            lyricsEd->insertTextAtCaret (usagi);
+            lyricsEd->insertTextAtCaret ("\n");
+            lyricsEd->insertTextAtCaret (line2 + " |\n");
+            lyricsEd->insertTextAtCaret ("grace how |");
+            // TextEditor::onTextChange is delivered as an
+            // async command message; run the dispatch loop
+            // like a DAW message thread would. (The pre-save
+            // flush below covers a save that lands first.)
+            juce::MessageManager::callAsync (
+                [] { juce::MessageManager::getInstance()->stopDispatchLoop(); });
+            juce::MessageManager::getInstance()->runDispatchLoop();
+            const auto typed = lyricsEd->getText();
+            check (p.getLyricsText() == typed,
+                   "save: every editor edit reaches the processor");
+            check (listener.nonParamChanges >= 1,
+                   "save: edits notify host (nonParameterStateChanged)");
+            // Save WITHOUT leaving the field, restore elsewhere.
+            juce::MemoryBlock state;
+            p.getStateInformation (state);
+            P p2; p2.prepareToPlay (SR, 512);
+            DirtyListener listener2;
+            p2.addListener (&listener2);
+            p2.setStateInformation (state.getData(), (int) state.getSize());
+            check (p2.getLyricsText() == typed,
+                   "save: restored text identical incl. blank lines");
+            check (listener2.nonParamChanges == 0,
+                   "save: restoring state does not mark host dirty");
+            // An edit whose notification was dropped (direct
+            // setText without notification) is still captured
+            // by the pre-save flush.
+            lyricsEd->setText (typed + "\nextra |", false);
+            juce::MemoryBlock state2;
+            p.getStateInformation (state2);
+            P p3; p3.prepareToPlay (SR, 512);
+            p3.setStateInformation (state2.getData(), (int) state2.getSize());
+            check (p3.getLyricsText() == typed + "\nextra |",
+                   "save: pre-save flush captures unnotified edit");
+            // Start bar: edit, notify, save, restore.
+            const int before = listener.nonParamChanges;
+            startBarEd->setText ("5", true);
+            editor->flushLyricsToProcessor(); // focus-loss path
+            check (p.getLyricsStartBar() == 5
+                   && listener.nonParamChanges > before,
+                   "save: start bar edit notifies host");
+            juce::MemoryBlock state3;
+            p.getStateInformation (state3);
+            P p4; p4.prepareToPlay (SR, 512);
+            p4.setStateInformation (state3.getData(), (int) state3.getSize());
+            check (p4.getLyricsStartBar() == 5
+                   && p4.getLyricsText() == typed + "\nextra |",
+                   "save: start bar + text restore together");
+            // Long mixed text, exact round-trip (no newline
+            // growth or loss).
+            juce::String longText;
+            for (int i = 0; i < 40; ++i)
+                longText += usagi + " grace |\n\n";
+            lyricsEd->setText (longText, true);
+            editor->flushLyricsToProcessor();
+            juce::MemoryBlock state4;
+            p.getStateInformation (state4);
+            P p5; p5.prepareToPlay (SR, 512);
+            p5.setStateInformation (state4.getData(), (int) state4.getSize());
+            check (p5.getLyricsText() == longText,
+                   "save: long kana/English text exact round-trip");
+        }
+        p.removeListener (&listener);
     }
 
     std::printf ("%d checks, %d failures\n", checks, failures);
