@@ -9,29 +9,33 @@
 
 - エンジン3種：FOF（減衰正弦波グレイン）／VOSIM（sin²パルス列）／
   PAF（波形整形＋位相整列キャリア）
-- リリックモード（v1.1.0）：歌詞欄に英文を打ち、メロディの
-  ノート1つごとに次の音節を歌います。音節は小節を跨いで
-  持ち越します。「|」は強制的に位置をリセットしたいときに
-  入れる任意の記号で、必ず入れる必要はありません。入れた
-  区間は順に小節に対応し小節頭で位置を合わせます
-  （「||」は2小節分。単語はそのまま書き、ハイフン分割は
-  不要です）。入れなくても行番号と再生追従は行単位で
-  進みます。DAWの1小節目が歌詞の最初の区間／行
-  （Start barで変更可）。複数音節の単語は次の
-  ノートが次の音節、300msを超える間が空いたら次の単語へ
-  進みます。和音は同じ音節を一緒に歌います
+- リリックモード：歌詞欄に英文を打ち、メロディのノート
+  1つごとに次の音節を歌います。ルールは1行＝1小節です
+  （v1.4.0）。小節をまたぐ歌詞は、またぐ分も同じ行に書いて
+  次の行を空行にしてください。その空行の小節で余りの音節を
+  歌います。歌詞のある行の小節頭では必ずその行の先頭音節
+  から歌い始め、前の行の余りは捨てます。空行で余りもない
+  小節はメリスマ（まだ何も歌っていない場合は無音）です。
+  DAWの1小節目が歌詞の1行目（Start barで変更可）。単語は
+  そのまま書き、ハイフン分割は不要です。複数音節の単語は
+  次のノートが次の音節、300msを超える間が空いたら次の
+  単語へ進みます。和音は同じ音節を一緒に歌います。
+  小節の途中から再生開始（シーク・ループ折り返し含む）した
+  場合は、その小節の残りは無音で、次の小節頭から歌い
+  始めます。以前の歌詞に入っている「|」は空白として
+  読み飛ばされるので、そのまま使えます
 - 発音辞書は試作としてAmazing Grace 1番の単語のみ内蔵。
   辞書にない単語は赤字で表示され「la」で代用発音します
 - かな入力（v1.2.0）：歌詞欄にひらがな／カタカナでも書けます。
   1モーラ＝1音節でノートに順に割り当て、英単語と混在も
-  できます（例：「ドレミ | ファソ |」）。拗音は1モーラ、
-  促音「っ」・撥音「ん」・長音「ー」はノートを消費しません。
-  再生位置（小節同期・持ち越し・「|」区間）の確認に使えます
-- 行番号ガター（v1.2.1、v1.2.3で表示調整）：歌詞欄の左端に
-  行番号が出ます（Start bar＋行位置で、初期歌詞では
-  1, 2, 3, …）。「|」の有無にかかわらず行ごとに1ずつ
-  増え、空行も1行として数えます。Start barを変えると
-  即時追従します
+  できます（例：1行目「ドレミ」、2行目は空行、3行目
+  「ファソ」）。拗音は1モーラ、促音「っ」・撥音「ん」・
+  長音「ー」はノートを消費しません。再生位置の確認に
+  使えます
+- 行番号ガター（v1.2.1）：歌詞欄の左端に
+  行番号が出ます（Start bar＋行位置＝その行の小節番号で、
+  初期歌詞では1, 2, 3, …）。行ごとに1ずつ増え、空行も
+  1行として数えます。Start barを変えると即時追従します
 - 歌詞の保存（v1.2.3、v1.3.0で真因修正）：歌詞欄と
   Start bar（とAfter lyrics）の編集はホストへ状態変更と
   して通知され、プロジェクト保存で最後の状態がそのまま
@@ -72,15 +76,14 @@ Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.2.3 (lyrics save fix + line-number gutter)
-Mac build succeeded (GitHub Actions run #5, artifact
-ReviChoirEN-macOS). v1.3.0 fixes playback follow stopping
-partway (focus alone no longer pauses it, the current line
-no longer wraps past the end of the lyrics, visibility is
-re-checked every tick) and adds the After lyrics option
-(Loop / Silence / La la la / Do re mi, default La la la);
-verified on Linux locally, waiting for ご主人様's separate
-GitHub upload / Mac build instruction.
+Status: v1.3.0 Mac build succeeded (GitHub Actions run #6,
+artifact ReviChoirEN-macOS). v1.4.0 simplifies the lyrics
+rule to one line = one bar (empty line = carry-over bar,
+lyric line heads always restart at the line head, legacy
+"|" read as whitespace) and waits silently until the next
+bar when playback starts mid-bar; verified on Linux
+locally, waiting for ご主人様's separate GitHub upload /
+Mac build instruction.
 See SPEC.md and PROGRESS.md.
 
 ## MIDI CC
@@ -192,6 +195,31 @@ done
 
 ## Changelog
 
+### v1.4.0
+
+- Lyrics rule simplified (ご主人様's proposal): one text
+  line = one bar. A lyric crossing a bar line is written
+  whole on its line with the next line left empty; that
+  empty line's bar sings the leftover syllables. At a
+  lyric line's bar head singing always restarts at that
+  line's first syllable (leftovers discarded). An empty
+  line with no leftover melismas (silent before anything
+  has sung). Trailing empty lines are carry-over bars; a
+  single trailing newline is only a terminator. The old
+  "|" marker is retired and read as whitespace, so older
+  lyrics keep singing line by line. Default lyrics
+  rewritten to match (empty line after "amazing").
+- Starting playback mid-bar (including seek and loop
+  fold-back) now stays silent for the rest of that bar
+  and starts singing at the next bar head, instead of
+  singing that bar's line from its head and shifting
+  every following syllable. Starting at a bar head with
+  the first note later in the bar (a pickup) still sings
+  immediately; the decision uses the transport position
+  when the sync was flagged, with 0.1 beat tolerance.
+  A note held across the bar head does not start singing
+  until re-struck.
+
 ### v1.3.0
 
 - Fix lyrics reverting after reopening a song (the real
@@ -219,7 +247,7 @@ done
   behaviour), Silence, La la la (default), or Do re mi
   (do re mi fa so la shi cycling). Saved with the project
   as non-parameter state; older projects read as La la la.
-  Extra notes inside a "|" section still melisma until the
+  Extra notes inside a line still melisma until the
   bar head in every mode. Past the last line, the current
   line display stays on the last line in every mode, Loop
   included (only the singing wraps).
@@ -232,22 +260,17 @@ done
   re-saves the current text; the editor text is also
   flushed into the processor right before serialising.
 - Gutter numbers are Start bar + line index, increasing
-  by one per line whether or not the line has "|"
-  ("|" is an optional forced-reset marker). Playback
-  follow also works without "|": one line per bar from
-  the start bar. With "|", section sync takes precedence.
+  by one per line. Playback follow uses one line per bar
+  from the start bar.
 
 ### v1.1.0
 
 - Simple lyrics mode trial: keyswitch phoneme input retired.
   Type English lyrics (plain words, no hyphen splitting) and
-  each melody note sings the next syllable; syllables carry
-  over bar lines as one stream. "|" marks a bar line: sections
-  map to successive bars and re-align at each bar head
-  ("||" = a two-bar section, e.g. a word carried over the
-  bar line). DAW bar 1 = first section by default (Start bar
-  adjustable); discontinuous transport jumps re-sync to the
-  current bar's section. A gap over 300 ms skips to the next
+  each melody note sings the next syllable. DAW bar 1 =
+  first line by default (Start bar adjustable);
+  discontinuous transport jumps re-sync to the current
+  bar's line. A gap over 300 ms skips to the next
   word; chords share one syllable. Built-in dictionary covers
   only the Amazing Grace verse-1 words for now (unknown words
   sing "la" and are listed in red). Sound shaping is
