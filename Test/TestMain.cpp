@@ -352,7 +352,9 @@ juce::AudioBuffer<float> renderAmazing (bool blockChord,
     for (const auto& n : amazingMelody)
     {
         const double ppq = (n.bar - 1) * 3.0 + n.beat;
-        const double t = 0.10 + (ppq - 2.0) * secPerBeat;
+        // Playback starts at the bar-1 head (ppq 0); the
+        // first note is the beat-3 pickup.
+        const double t = 0.10 + ppq * secPerBeat;
         const double dur = n.beats * secPerBeat - 0.05;
         ev.push_back (noteOnAt (t, n.pitch, 0.9f));
         ev.push_back (noteOffAt (t + dur, n.pitch));
@@ -366,7 +368,7 @@ juce::AudioBuffer<float> renderAmazing (bool blockChord,
     }
     std::stable_sort (ev.begin(), ev.end(),
                       [] (const Ev& a, const Ev& b) { return a.sample < b.sample; });
-    const double seconds = 0.10 + (45.0 - 2.0) * secPerBeat + 0.8;
+    const double seconds = 0.10 + 45.0 * secPerBeat + 0.8;
     const int total = (int) std::llround (seconds * SR);
     juce::AudioBuffer<float> out (2, total);
     out.clear();
@@ -377,7 +379,7 @@ juce::AudioBuffer<float> renderAmazing (bool blockChord,
     {
         const int n = juce::jmin (bs, total - pos);
         const double t = pos / SR;
-        p.setTransportOverride (2.0 + (t - 0.10) / secPerBeat, 3, 4, true);
+        p.setTransportOverride ((t - 0.10) / secPerBeat, 3, 4, true);
         buf.clear();
         juce::MidiBuffer midi;
         while (ei < ev.size() && ev[ei].sample < pos + n)
@@ -410,26 +412,25 @@ int renderSamples (const juce::File& dir)
     };
     write ("amazing-grace-lyrics.wav", renderAmazing (false));
     write ("amazing-grace-lyrics-chords.wav", renderAmazing (true));
-    // Kana version of the same song (v1.2.0): same melody and
-    // bar sections, lyrics written in kana for position checks.
-    // Kana position-check text: 1 mora per note, sections
-    // matching the melody bars (3 notes over bars 1-2, then
-    // 2 notes per bar), so bar alignment is easy to hear.
+    // Kana version of the same song (v1.2.0): same melody,
+    // lyrics written in kana for position checks. 1 mora per
+    // note, one line per bar with an empty carry line after
+    // the first (3 notes over bars 1-2, then 2 per bar).
     const auto kanaLyrics = juce::String::fromUTF8 (
-        "\xe3\x83\x89\xe3\x83\xac\xe3\x83\x9f ||\n"
-        "\xe3\x83\x95\xe3\x82\xa1\xe3\x82\xbd |\n"
-        "\xe3\x83\xa9\xe3\x82\xb7 |\n"
-        "\xe3\x83\x89\xe3\x83\xac |\n"
-        "\xe3\x83\x9f\xe3\x83\x95\xe3\x82\xa1 |\n"
-        "\xe3\x82\xbd\xe3\x83\xa9 |\n"
-        "\xe3\x82\xb7\xe3\x83\x89 |\n"
-        "\xe3\x83\xac\xe3\x83\x9f |\n"
-        "\xe3\x83\x95\xe3\x82\xa1\xe3\x82\xbd |\n"
-        "\xe3\x83\xa9\xe3\x82\xb7 |\n"
-        "\xe3\x83\x89\xe3\x83\xac |\n"
-        "\xe3\x83\x9f\xe3\x83\x95\xe3\x82\xa1 |\n"
-        "\xe3\x82\xbd\xe3\x83\xa9 |\n"
-        "\xe3\x82\xb7\xe3\x83\xbc |");
+        "\xe3\x83\x89\xe3\x83\xac\xe3\x83\x9f\n\n"
+        "\xe3\x83\x95\xe3\x82\xa1\xe3\x82\xbd\n"
+        "\xe3\x83\xa9\xe3\x82\xb7\n"
+        "\xe3\x83\x89\xe3\x83\xac\n"
+        "\xe3\x83\x9f\xe3\x83\x95\xe3\x82\xa1\n"
+        "\xe3\x82\xbd\xe3\x83\xa9\n"
+        "\xe3\x82\xb7\xe3\x83\x89\n"
+        "\xe3\x83\xac\xe3\x83\x9f\n"
+        "\xe3\x83\x95\xe3\x82\xa1\xe3\x82\xbd\n"
+        "\xe3\x83\xa9\xe3\x82\xb7\n"
+        "\xe3\x83\x89\xe3\x83\xac\n"
+        "\xe3\x83\x9f\xe3\x83\x95\xe3\x82\xa1\n"
+        "\xe3\x82\xbd\xe3\x83\xa9\n"
+        "\xe3\x82\xb7\xe3\x83\xbc");
     write ("amazing-grace-kana.wav", renderAmazing (false, kanaLyrics));
     write ("amazing-grace-kana-chords.wav", renderAmazing (true, kanaLyrics));
     std::printf ("%d sample files written\n", written);
@@ -511,11 +512,127 @@ int renderMidiFile (const juce::File& in, const juce::File& out,
                  seconds, (int) ev.size(), p.getDebugSungSyllableCount());
     return ok ? 0 : 1;
 }
+
+// Diagnostic probe (--probe-lyrics): feeds one note per beat
+// at successive ppq positions and prints what each note sang.
+int probeLyrics()
+{
+    auto run = [] (const char* name, const juce::String& lyrics,
+                   int startBar, double startPpq, int beatsPerBar,
+                   int numNotes, double ppqStep = 1.0,
+                   bool silentIntroToPpq = false)
+    {
+        P p; p.prepareToPlay (SR, 512);
+        p.setLyricsText (lyrics);
+        p.setLyricsStartBar (startBar);
+        auto parsed = keisoplug::parseLyrics (lyrics);
+        std::printf ("PROBE %s: lines=%d syllables=[", name,
+                     (int) parsed.lines.size());
+        for (size_t i = 0; i < parsed.lines.size(); ++i)
+            std::printf ("%s%d", i ? "," : "",
+                         (int) parsed.lines[i].syllables.size());
+        std::printf ("]\n");
+        if (silentIntroToPpq)
+        {
+            // Playback from ppq 0, no notes until startPpq:
+            // advance transport in <=1 beat steps, rendering
+            // empty blocks, as continuous playback would.
+            for (double q = 0.0; q < startPpq; q += 0.5)
+            {
+                p.setTransportOverride (q, beatsPerBar, 4, true);
+                renderEvents (p, {}, 0.05);
+            }
+        }
+        for (int n = 0; n < numNotes; ++n)
+        {
+            const double ppq = startPpq + n * ppqStep;
+            p.setTransportOverride (ppq, beatsPerBar, 4, true);
+            const int before = p.getDebugSungSyllableCount();
+            renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
+                               noteOffAt (0.4, 60) }, 0.45);
+            std::printf ("  ppq %.1f bar %d: %s (sung %+d, line %d, "
+                         "sylIdx %d, beyond %d)\n",
+                         ppq, (int) (ppq / beatsPerBar) + 1,
+                         p.getDebugLastSungWord().toRawUTF8(),
+                         p.getDebugSungSyllableCount() - before,
+                         p.getDebugLyricLine(),
+                         p.getDebugLyricSyllableIndex(),
+                         p.getDebugBeyondLyrics() ? 1 : 0);
+        }
+    };
+    const auto userLyrics = juce::String::fromUTF8 (
+        "\n\n\n\n"
+        "\xe3\x82\xa6\xe3\x82\xb5\xe3\x82\xae\n"          // usagi
+        "\xe3\x81\x8a\xe3\x81\x84\xe3\x81\x97\n"          // oishi
+        "\xe3\x81\x8b\xe3\x81\xae\xe3\x82\x84\xe3\x81\xbe\n" // kano yama
+        "\n"
+        "\xe3\x81\x93\xe3\x81\xb6\xe3\x81\xaa\n"          // kobuna
+        "\xe3\x81\xa4\xe3\x82\x8a\xe3\x81\x97\n"          // tsurishi
+        "\xe3\x81\x8b\xe3\x81\xae\xe3\x81\x8b\xe3\x82\x8f\n"); // kano kawa
+    run ("user exact, start ppq12", userLyrics, 1, 12.0, 3, 12);
+    run ("user exact, play from ppq0 silent intro", userLyrics,
+         1, 12.0, 3, 12, 1.0, true);
+    run ("user exact, start ppq0", userLyrics, 1, 0.0, 3, 15);
+    const auto userBar = juce::String::fromUTF8 (
+        "\n\n\n |\n"
+        "\xe3\x82\xa6\xe3\x82\xb5\xe3\x82\xae |\n"
+        "\xe3\x81\x8a\xe3\x81\x84\xe3\x81\x97 |\n"
+        "\xe3\x81\x8b\xe3\x81\xae\xe3\x82\x84\xe3\x81\xbe |\n"
+        " |\n"
+        "\xe3\x81\x93\xe3\x81\xb6\xe3\x81\xaa |\n"
+        "\xe3\x81\xa4\xe3\x82\x8a\xe3\x81\x97 |\n"
+        "\xe3\x81\x8b\xe3\x81\xae\xe3\x81\x8b\xe3\x82\x8f |\n");
+    run ("user + | each lyric line, start ppq12", userBar,
+         1, 12.0, 3, 12);
+    const auto userBarAll = juce::String::fromUTF8 (
+        "|\n|\n|\n|\n"
+        "\xe3\x82\xa6\xe3\x82\xb5\xe3\x82\xae |\n"
+        "\xe3\x81\x8a\xe3\x81\x84\xe3\x81\x97 |\n"
+        "\xe3\x81\x8b\xe3\x81\xae\xe3\x82\x84\xe3\x81\xbe |\n"
+        "|\n"
+        "\xe3\x81\x93\xe3\x81\xb6\xe3\x81\xaa |\n"
+        "\xe3\x81\xa4\xe3\x82\x8a\xe3\x81\x97 |\n"
+        "\xe3\x81\x8b\xe3\x81\xae\xe3\x81\x8b\xe3\x82\x8f |\n");
+    run ("user + | every line incl empty, start ppq12",
+         userBarAll, 1, 12.0, 3, 12);
+    run ("default lyrics start ppq0", keisoplug::defaultLyricsText(),
+         1, 0.0, 3, 12);
+    run ("kana legacy | each line start ppq0",
+         juce::String::fromUTF8 (
+             "\xe3\x81\x82\xe3\x81\x84\xe3\x81\x86\n"
+             "\xe3\x81\x88\xe3\x81\x8a\n"
+             "\xe3\x81\x8b\xe3\x81\x8d\xe3\x81\x8f\n"),
+         1, 0.0, 3, 9);
+    run ("kana legacy sparse | one line start ppq0",
+         juce::String::fromUTF8 (
+             "\xe3\x81\x82\xe3\x81\x84\xe3\x81\x86\xe3\x81\x88\xe3\x81\x8a"
+             "\xe3\x81\x8b\xe3\x81\x8d\xe3\x81\x8f | "
+             "\xe3\x81\x95\xe3\x81\x97\xe3\x81\x99\xe3\x81\x9b\xe3\x81\x9d"
+             "\xe3\x81\x9f\xe3\x81\xa1\xe3\x81\xa4 |"),
+         1, 0.0, 3, 12);
+    run ("mid-bar start ppq13 user lyrics", userLyrics, 1, 13.0, 3, 9);
+    run ("carry: long line + empty + next", juce::String::fromUTF8 (
+             "\xe3\x81\x82\xe3\x81\x84\xe3\x81\x86\xe3\x81\x88\xe3\x81\x8a\n"
+             "\n"
+             "\xe3\x81\x8b\xe3\x81\x8d\xe3\x81\x8f\n"),
+         1, 0.0, 3, 9);
+    run ("discard: long line + lyric line", juce::String::fromUTF8 (
+             "\xe3\x81\x82\xe3\x81\x84\xe3\x81\x86\xe3\x81\x88\xe3\x81\x8a\n"
+             "\xe3\x81\x8b\xe3\x81\x8d\xe3\x81\x8f\n"),
+         1, 0.0, 3, 9);
+    run ("trailing empty lines", juce::String::fromUTF8 (
+             "\xe3\x81\x82\xe3\x81\x84\xe3\x81\x86\xe3\x81\x88\xe3\x81\x8a\n\n\n"),
+         1, 0.0, 3, 12);
+    return 0;
+}
 } // namespace
 
 int main (int argc, char* argv[])
 {
     juce::ScopedJuceInitialiser_GUI init;
+    for (int i = 1; i < argc; ++i)
+        if (juce::String (argv[i]) == "--probe-lyrics")
+            return probeLyrics();
     for (int i = 1; i < argc; ++i)
         if (juce::String (argv[i]) == "--render-samples")
         {
@@ -941,10 +1058,10 @@ int main (int argc, char* argv[])
         check (statsOf (buf, 0.3, 0.65).rms > 0.02, "lyrics: chord sounds");
     }
     {
-        // Carry-over (no "|"): syllables flow across bar lines
-        // during continuous playback; the bar change does not
-        // reset to the next line. Transport ppq advances in
-        // <=1-beat steps, as in real playback.
+        // One line = one bar (v1.4.0): at a lyric line's bar
+        // head singing resets to that line's head, discarding
+        // the previous line's leftover. Transport ppq advances
+        // in <=1-beat steps, as in real playback.
         P p; p.prepareToPlay (SR, 512);
         p.setLyricsText ("amazing grace\nhow sweet");
         auto noteAtPpq = [&] (double ppq)
@@ -956,14 +1073,14 @@ int main (int argc, char* argv[])
         noteAtPpq (0.0); // bar 1: a-
         noteAtPpq (1.0); // -ma-
         noteAtPpq (2.0); // -zing
-        noteAtPpq (3.0); // bar 2: grace carries over (not "how")
-        check (p.getDebugLastSungWord() == "grace"
-               && p.getDebugLyricLine() == 0,
-               "lyrics: syllables carry over the bar line");
-        noteAtPpq (4.0); // how (line 2 reached by flow)
+        noteAtPpq (3.0); // bar 2 head: grace discarded, how starts
         check (p.getDebugLastSungWord() == "how"
                && p.getDebugLyricLine() == 1,
-               "lyrics: stream flows into the next line");
+               "lyrics: lyric line bar head discards leftover");
+        noteAtPpq (4.0); // sweet
+        check (p.getDebugLastSungWord() == "sweet"
+               && p.getDebugLyricLine() == 1,
+               "lyrics: line continues within its bar");
         // Loop fold-back re-anchors to that bar's line head.
         noteAtPpq (0.0);
         check (p.getDebugLastSungWord() == "amazing"
@@ -973,21 +1090,49 @@ int main (int argc, char* argv[])
         // Seek forward (>1 beat jump) syncs too. Wrapping
         // past the end is Loop-mode behaviour (v1.3.0).
         p.setAfterLyricsMode (keisoplug::AfterLyricsMode::Loop);
-        noteAtPpq (3.0 + 3.0); // bar 3 -> line 3 wraps to line 1
+        noteAtPpq (3.0 + 3.0); // bar 3, past 2 lines: Loop wraps to line 1
         check (p.getDebugLastSungWord() == "amazing"
                && p.getDebugLyricLine() == 0,
                "lyrics: seek forward syncs (wrapping past the end)");
     }
     {
-        // Mid-bar playback start syncs to that bar's line head
-        // (which note of the bar it is, is not estimated).
+        // Mid-bar playback start (v1.4.0): silent until the
+        // next bar head, then that bar's line from its head.
+        // Default lyrics bar 3 is "grace how", bar 4 is
+        // "sweet the".
         P p; p.prepareToPlay (SR, 512);
         p.setTransportOverride (7.0, 3, 4, true); // bar 3 beat 2
+        auto waitBuf = renderEvents (p, { noteOnAt (0.0, 60, 0.9f) }, 0.6);
+        check (p.getDebugSungSyllableCount() == 0
+               && p.getDebugLastSungWord() == "(waiting)"
+               && statsOf (waitBuf, 0.2, 0.55).rms < 0.01,
+               "lyrics: mid-bar start is silent until next bar");
+        renderEvents (p, { noteOffAt (0.0, 60) }, 0.1);
+        p.setTransportOverride (8.0, 3, 4, true); // bar 3 beat 3
         renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
                            noteOffAt (0.4, 60) }, 0.45);
-        check (p.getDebugLyricLine() == 1
-               && p.getDebugLastSungWord() == "grace",
-               "lyrics: mid-bar start sings section head");
+        check (p.getDebugSungSyllableCount() == 0,
+               "lyrics: still silent in the start bar");
+        p.setTransportOverride (9.0, 3, 4, true); // bar 4 head
+        renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
+                           noteOffAt (0.4, 60) }, 0.45);
+        check (p.getDebugLyricLine() == 3
+               && p.getDebugLastSungWord() == "sweet",
+               "lyrics: next bar head sings that line from head");
+        // Bar-head start with the first note later in the bar
+        // (pickup) sings immediately: the sync capture at the
+        // bar head distinguishes it from a mid-bar start.
+        P pPickup; pPickup.prepareToPlay (SR, 512);
+        pPickup.setTransportOverride (0.0, 3, 4, true); // bar 1 head
+        renderEvents (pPickup, {}, 0.05);
+        pPickup.setTransportOverride (1.0, 3, 4, true);
+        renderEvents (pPickup, {}, 0.05);
+        pPickup.setTransportOverride (2.0, 3, 4, true); // beat 3 note
+        renderEvents (pPickup, { noteOnAt (0.0, 55, 0.9f),
+                                 noteOffAt (0.4, 55) }, 0.45);
+        check (pPickup.getDebugLastSungWord() == "amazing"
+               && pPickup.getDebugSungSyllableCount() == 1,
+               "lyrics: bar-head start, pickup note sings at once");
         // Start-bar offset: line 1 at DAW bar 5.
         P p2; p2.prepareToPlay (SR, 512);
         p2.setLyricsStartBar (5);
@@ -999,10 +1144,10 @@ int main (int argc, char* argv[])
                "lyrics: start-bar offset maps line 1 to that bar");
     }
     {
-        // "|" sections map to successive bars: remaining
-        // syllables are discarded at the bar head.
+        // Lines map to successive bars: remaining syllables
+        // are discarded at the next lyric line's bar head.
         P p; p.prepareToPlay (SR, 512);
-        p.setLyricsText ("amazing grace | how sweet | sound that");
+        p.setLyricsText ("amazing grace\nhow sweet\nsound that");
         auto noteAtPpq = [&] (double ppq)
         {
             p.setTransportOverride (ppq, 3, 4, true);
@@ -1014,23 +1159,24 @@ int main (int argc, char* argv[])
         noteAtPpq (3.0); // bar 2 head: -zing/grace discarded
         check (p.getDebugLastSungWord() == "how"
                && p.getDebugLyricLine() == 1,
-               "lyrics: bar head discards rest of | section");
+               "lyrics: bar head discards rest of line");
         noteAtPpq (4.0); // sweet
         noteAtPpq (6.0); // bar 3: sound
         check (p.getDebugLastSungWord() == "sound"
                && p.getDebugLyricLine() == 2,
-               "lyrics: | sections follow successive bars");
+               "lyrics: lines follow successive bars");
         p.setAfterLyricsMode (keisoplug::AfterLyricsMode::Loop);
-        noteAtPpq (9.0); // bar 4: wraps to section 1
+        noteAtPpq (9.0); // bar 4: Loop wraps to line 1
         check (p.getDebugLastSungWord() == "amazing"
                && p.getDebugLyricLine() == 0,
-               "lyrics: | sections wrap after the last");
+               "lyrics: Loop wraps after the last line");
     }
     {
-        // "|" section sung out early: extra notes melisma and
-        // wait for the bar head.
+        // Line sung out early: extra notes melisma and wait
+        // for the bar head (never advance into the next line
+        // early during playback).
         P p; p.prepareToPlay (SR, 512);
-        p.setLyricsText ("grace | how");
+        p.setLyricsText ("grace\nhow");
         auto noteAtPpq = [&] (double ppq)
         {
             p.setTransportOverride (ppq, 3, 4, true);
@@ -1046,29 +1192,33 @@ int main (int argc, char* argv[])
         noteAtPpq (3.0); // bar 2: how
         check (p.getDebugLastSungWord() == "how"
                && p.getDebugSungSyllableCount() == sung + 1,
-               "lyrics: next | section starts at the bar head");
-        // Sync into a later section on playback start.
+               "lyrics: next line starts at the bar head");
+        // Sync into a later line on playback start (bar head).
         P p2; p2.prepareToPlay (SR, 512);
-        p2.setLyricsText ("grace | how | sound");
-        p2.setTransportOverride (7.0, 3, 4, true); // bar 3 beat 2
+        p2.setLyricsText ("grace\nhow\nsound");
+        p2.setTransportOverride (6.0, 3, 4, true); // bar 3 head
         renderEvents (p2, { noteOnAt (0.0, 60, 0.9f),
                             noteOffAt (0.4, 60) }, 0.45);
         check (p2.getDebugLastSungWord() == "sound"
                && p2.getDebugLyricLine() == 2,
-               "lyrics: playback start syncs to | section");
-        // Default lyrics: no hyphens, "|" bar markers, the
-        // amazing section spans bars 1-2 ("||"), 14 sections
-        // over 15 bars in total.
+               "lyrics: playback start syncs to that bar's line");
+        // Default lyrics: no hyphens, one line per bar, the
+        // amazing line is followed by an empty carry line,
+        // 15 lines over 15 bars in total.
         auto parsed = keisoplug::parseLyrics (keisoplug::defaultLyricsText());
-        int totalSpan = 0;
-        for (int span : parsed.sectionBarSpans) totalSpan += span;
-        check (parsed.hasBarMarkers && parsed.lines.size() == 14
-               && totalSpan == 15
-               && ! keisoplug::defaultLyricsText().containsChar ('-'),
-               "lyrics: default text, 14 sections over 15 bars, no hyphens");
+        int totalSyl = 0;
+        for (const auto& l : parsed.lines)
+            totalSyl += (int) l.syllables.size();
+        check (parsed.lines.size() == 15
+               && parsed.lines[0].syllables.size() == 3
+               && parsed.lines[1].syllables.empty()
+               && totalSyl == 28
+               && ! keisoplug::defaultLyricsText().containsChar ('-')
+               && ! keisoplug::defaultLyricsText().containsChar ('|'),
+               "lyrics: default text, 15 lines, empty carry line, no hyphens");
     }
     {
-        // Exhausted stream (no "|"), Loop mode: extra note
+        // Exhausted stream, Loop mode: extra note
         // melisma, then a >300 ms gap wraps to the first
         // syllable (pre-v1.3.0 behaviour, now opt-in).
         P p; p.prepareToPlay (SR, 512);
@@ -1120,7 +1270,7 @@ int main (int argc, char* argv[])
                "lyrics: next onset not delayed by full coda");
     }
     {
-        // No-hyphen amazing carries over the bar line: its 3
+        // No-hyphen amazing carries over into the empty line: its 3
         // syllables land on bar 1 pickup, bar 2 beat 1 and
         // beat 3, then grace starts bar 3. Transport advances
         // gradually (continuous playback, no sync jumps).
@@ -1139,8 +1289,10 @@ int main (int argc, char* argv[])
             renderEvents (p, { noteOnAt (0.0, pitch, 0.9f),
                                noteOffAt (0.4, pitch) }, 0.45);
         };
-        p.setTransportOverride (2.0, 3, 4, true); // bar 1 beat 3
-        note (55); // a-
+        p.setTransportOverride (0.0, 3, 4, true); // bar 1 head
+        renderEvents (p, {}, 0.05);
+        advanceTo (0.0, 2.0);
+        note (55); // a- (bar 1 beat 3 pickup)
         advanceTo (2.0, 3.0);
         note (60); // -ma- (bar 2 head, not discarded)
         advanceTo (3.0, 5.0);
@@ -1151,7 +1303,7 @@ int main (int argc, char* argv[])
         advanceTo (5.0, 6.0);
         note (60); // grace, bar 3 head
         check (p.getDebugLastSungWord() == "grace"
-               && p.getDebugLyricLine() == 1,
+               && p.getDebugLyricLine() == 2,
                "lyrics: grace aligns at bar 3 after amazing");
     }
     {
@@ -1457,12 +1609,12 @@ int main (int argc, char* argv[])
         const auto mixed = parseLyrics (juce::String::fromUTF8 (
             "\xe3\x81\x82\xe3\x82\x81\xe3\x81\x84\xe3\x81\x98\xe3\x82\x93"
             "\xe3\x81\x90 || grace how |")); // ameijingu || grace how |
-        check (mixed.lines.size() == 2
-               && mixed.lines[0].syllables.size() == 5
-               && mixed.lines[1].syllables.size() == 2
-               && mixed.sectionBarSpans[0] == 2
+        // Legacy "|" is whitespace now: one line, 5 + 2
+        // syllables, nothing breaks.
+        check (mixed.lines.size() == 1
+               && mixed.lines[0].syllables.size() == 7
                && mixed.unknownWords.isEmpty(),
-               "kana: mixed kana/English with | and || sections");
+               "kana: mixed kana/English, legacy | read as space");
         const auto unknown = parseLyrics (juce::String::fromUTF8 (
             "hello \xe3\x81\x82"));
         check (unknown.unknownWords.size() == 1
@@ -1494,9 +1646,9 @@ int main (int argc, char* argv[])
     {
         using keisoplug::lyricLineStartBars;
         const auto bars = lyricLineStartBars (keisoplug::defaultLyricsText(), 1);
-        check (bars.size() == 14 && bars[0] == 1 && bars[1] == 2
-               && bars[2] == 3 && bars[13] == 14,
-               "gutter: default lyrics number 1,2,3,... per line (v1.2.3)");
+        check (bars.size() == 15 && bars[0] == 1 && bars[1] == 2
+               && bars[2] == 3 && bars[14] == 15,
+               "gutter: default lyrics number 1..15, one bar per line");
         const auto shifted = lyricLineStartBars (keisoplug::defaultLyricsText(), 5);
         check (shifted[0] == 5 && shifted[1] == 6 && shifted[2] == 7,
                "gutter: Start bar 5 shifts numbers to 5,6,7,...");
@@ -1523,24 +1675,25 @@ int main (int argc, char* argv[])
     {
         using namespace keisoplug;
         const auto parsed = parseLyrics (defaultLyricsText());
-        check (parsed.sectionTextLines.size() == 14
+        check (parsed.sectionTextLines.size() == 15
                && parsed.sectionTextLines[0] == 0
                && parsed.sectionTextLines[1] == 1
-               && parsed.sectionTextLines[13] == 13,
-               "follow: default sections map to text lines 0..13");
+               && parsed.sectionTextLines[14] == 14,
+               "follow: default lines map to text lines 0..14");
         const auto mixed = parseLyrics ("grace | how |\nsweet the\nsound |");
-        check (mixed.sectionTextLines.size() == 3
+        check (mixed.lines.size() == 3
+               && mixed.sectionTextLines.size() == 3
                && mixed.sectionTextLines[0] == 0
-               && mixed.sectionTextLines[1] == 0
-               && mixed.sectionTextLines[2] == 1,
-               "follow: several sections per line / section over lines");
-        // 3/4: beatsPerBar = 3. Bar 1-2 = amazing (||), bar 3
-        // = grace how, bar 10 = section 8, loop back to bar 1.
+               && mixed.sectionTextLines[1] == 1
+               && mixed.sectionTextLines[2] == 2,
+               "follow: legacy | lines still map line by line");
+        // 3/4: bar 1 = amazing, bar 2 = empty carry line,
+        // bar 3 = grace how, bar 10 = line 9, loop to bar 1.
         check (lyricCurrentSection (parsed, true, true, 0.0, 3.0, 1, 0, 0) == 0
-               && lyricCurrentSection (parsed, true, true, 3.0, 3.0, 1, 0, 0) == 0
-               && lyricCurrentSection (parsed, true, true, 6.0, 3.0, 1, 0, 0) == 1,
-               "follow: transport bar gives section (|| spans 2 bars)");
-        check (lyricCurrentSection (parsed, true, true, 27.0, 3.0, 1, 0, 0) == 8
+               && lyricCurrentSection (parsed, true, true, 3.0, 3.0, 1, 0, 0) == 1
+               && lyricCurrentSection (parsed, true, true, 6.0, 3.0, 1, 0, 0) == 2,
+               "follow: transport bar gives its line (empty line too)");
+        check (lyricCurrentSection (parsed, true, true, 27.0, 3.0, 1, 0, 0) == 9
                && lyricCurrentSection (parsed, true, true, 0.0, 3.0, 1, 8, 9) == 0,
                "follow: seek jump and loop fold-back give new section");
         check (lyricCurrentSection (parsed, true, true, 0.0, 3.0, 5, 0, 0) == -1
@@ -1549,17 +1702,16 @@ int main (int argc, char* argv[])
         check (lyricCurrentSection (parsed, false, false, 0.0, 4.0, 1, 3, 0) == -1
                && lyricCurrentSection (parsed, false, false, 0.0, 4.0, 1, 3, 5) == 3
                && lyricCurrentSection (parsed, true, false, 27.0, 3.0, 1, 3, 5) == 3,
-               "follow: no transport / stopped uses last sung section");
+               "follow: no transport / stopped uses last sung line");
         const auto noMarker = parseLyrics ("one\ntwo\nthree\nfour");
-        check (! noMarker.hasBarMarkers
-               && lyricCurrentSection (noMarker, true, true, 0.0, 4.0, 1, 0, 0) == 0
+        check (lyricCurrentSection (noMarker, true, true, 0.0, 4.0, 1, 0, 0) == 0
                && lyricCurrentSection (noMarker, true, true, 8.0, 4.0, 1, 0, 0) == 2
                && lyricCurrentSection (noMarker, true, true, 16.0, 4.0, 1, 0, 0) == 3
                && lyricCurrentSection (noMarker, true, true, 4.0, 4.0, 3, 0, 0) == -1
                && lyricCurrentSection (noMarker, true, true, 12.0, 4.0, 3, 0, 0) == 1,
-               "follow: no | bar -> line, past end stays on last line");
+               "follow: bar -> line, past end stays on last line");
         check (lyricSectionTextLine (noMarker, 2) == 2,
-               "follow: no | section is its text line");
+               "follow: line index is its text line");
         check (lyricFollowScrollDelta (40, 20, 110, false) == 0
                && lyricFollowScrollDelta (200, 20, 110, false) == 180
                && lyricFollowScrollDelta (-50, 20, 110, false) == -70
@@ -1574,8 +1726,8 @@ int main (int argc, char* argv[])
         P p; p.prepareToPlay (SR, 512);
         juce::String text;
         for (int i = 0; i < 24; ++i)
-            text += "grace how |\n";
-        text += "see |";
+            text += "grace how\n";
+        text += "see";
         p.setLyricsText (text);
         std::unique_ptr<juce::AudioProcessorEditor> editorBase (p.createEditor());
         auto* editor = dynamic_cast<ReviChoirENAudioProcessorEditor*> (editorBase.get());
@@ -1692,16 +1844,16 @@ int main (int argc, char* argv[])
                            AfterLyricsMode::LaLaLa, AfterLyricsMode::DoReMi })
             clampAll = clampAll
                 && lyricCurrentSection (def, true, true, 60.0, 3.0, 1, 0, 0,
-                                        mode) == 13;
+                                        mode) == 14;
         check (clampAll,
-               "follow: past last section stays on last line, all modes");
+               "follow: past last line stays on last line, all modes");
 
         auto singOne = [] (P& p, int note = 60)
         {
             renderEvents (p, { noteOnAt (0.0, note, 0.9f),
                                noteOffAt (0.35, note) }, 0.4);
         };
-        // Default mode is La la la; no "|" stream exhausted.
+        // Default mode is La la la; stream exhausted.
         {
             P p; p.prepareToPlay (SR, 512);
             check (p.getAfterLyricsMode() == AfterLyricsMode::LaLaLa,
@@ -1711,7 +1863,7 @@ int main (int argc, char* argv[])
             singOne (p);
             check (p.getDebugLastSungWord() == ra
                    && p.getCurrentLyricDisplay().contains ("After lyrics"),
-                   "after: no | exhausted sings ra (default)");
+                   "after: exhausted sings ra (default)");
             singOne (p);
             check (p.getDebugLastSungWord() == ra
                    && p.getDebugSungSyllableCount() == 4,
@@ -1802,12 +1954,12 @@ int main (int argc, char* argv[])
             check (p3.getDebugHeldLyricCount() == 0,
                    "after: same-pitch silence note-off clears held");
         }
-        // "|" + transport: section melisma kept, past the
-        // last section switches to after mode and stays;
+        // Lines + transport: extra-note melisma kept, past
+        // the last line switches to after mode and stays;
         // seek back inside re-enters the lyrics.
         {
             P p; p.prepareToPlay (SR, 512); // La la la default
-            p.setLyricsText ("grace | how");
+            p.setLyricsText ("grace\nhow");
             auto noteAtPpq = [&] (double ppq)
             {
                 p.setTransportOverride (ppq, 3, 4, true);
@@ -1816,19 +1968,19 @@ int main (int argc, char* argv[])
             };
             noteAtPpq (0.0); // grace
             const int sung1 = p.getDebugSungSyllableCount();
-            noteAtPpq (1.0); // extra in section: melisma
+            noteAtPpq (1.0); // extra in line: melisma
             check (p.getDebugSungSyllableCount() == sung1
                    && p.getDebugLastSungWord() == "grace",
-                   "after: | section extra note still melisma (La mode)");
+                   "after: line extra note still melisma (La mode)");
             noteAtPpq (3.0); // how
-            noteAtPpq (4.0); // extra in last section: melisma
+            noteAtPpq (4.0); // extra in last line: melisma
             check (p.getDebugLastSungWord() == "how",
-                   "after: last | section extra note melisma till bar head");
+                   "after: last line extra note melisma till bar head");
             noteAtPpq (6.0); // bar 3, past the end
             check (p.getDebugLastSungWord() == ra
                    && p.getDebugBeyondLyrics()
                    && p.getDebugLyricLine() == 1,
-                   "after: past last | section sings ra, line stays last");
+                   "after: past last line sings ra, line stays last");
             noteAtPpq (7.0); // same bar, still after
             noteAtPpq (9.0); // bar 4, still after
             check (p.getDebugLastSungWord() == ra,
@@ -1844,16 +1996,16 @@ int main (int argc, char* argv[])
             check (p.getDebugLastSungWord() == "grace",
                    "after: switching to Loop while beyond wraps");
         }
-        // Sync starting past the end ("|" and no "|"), and
-        // no-transport "|" stream, gap-skip past the end,
+        // Sync starting past the end, no-transport stream,
+        // gap-skip past the end,
         // empty lyrics.
         {
             P p; p.prepareToPlay (SR, 512);
-            p.setLyricsText ("grace | how");
+            p.setLyricsText ("grace\nhow");
             p.setTransportOverride (12.0, 3, 4, true); // bar 5
             singOne (p);
             check (p.getDebugLastSungWord() == ra,
-                   "after: playback start past last | section sings ra");
+                   "after: playback start past last line sings ra");
             P p2; p2.prepareToPlay (SR, 512);
             p2.setLyricsText ("grace\nhow");
             p2.setTransportOverride (16.0, 4, 4, true); // bar 5, 2 lines
@@ -1861,10 +2013,10 @@ int main (int argc, char* argv[])
             check (p2.getDebugLastSungWord() == ra,
                    "after: playback start past last line sings ra");
             P p3; p3.prepareToPlay (SR, 512);
-            p3.setLyricsText ("grace | how");
+            p3.setLyricsText ("grace\nhow");
             singOne (p3); singOne (p3); singOne (p3);
             check (p3.getDebugLastSungWord() == ra,
-                   "after: no transport | stream exhausted sings ra");
+                   "after: no transport stream exhausted sings ra");
             P p4; p4.prepareToPlay (SR, 512);
             p4.setLyricsText ("amazing");
             renderEvents (p4, { noteOnAt (0.0, 60, 0.9f),
@@ -1893,6 +2045,252 @@ int main (int argc, char* argv[])
             singOne (p7);
             check (p7.getDebugLastSungWord() == "how",
                    "after: mode change keeps lyric position");
+        }
+    }
+
+    // --- One line = one bar (v1.4.0 simple rule) ---
+    {
+        auto noteAt = [] (P& p, double ppq, int pitch = 60)
+        {
+            p.setTransportOverride (ppq, 3, 4, true);
+            renderEvents (p, { noteOnAt (0.0, pitch, 0.9f),
+                               noteOffAt (0.4, pitch) }, 0.45);
+        };
+        auto kana = [] (const char* utf8)
+        {
+            return juce::String::fromUTF8 (utf8);
+        };
+        // The user's exact song condition (2027-01-01): four
+        // empty lines align usagi with bar 5, Start bar 1,
+        // 3/4, playback from bar 5 (ppq 12). Must sing the
+        // lyrics, not la-la-la.
+        const auto userLyrics = kana (
+            "\n\n\n\n"
+            "\xe3\x82\xa6\xe3\x82\xb5\xe3\x82\xae\n"          // usagi
+            "\xe3\x81\x8a\xe3\x81\x84\xe3\x81\x97\n"          // oishi
+            "\xe3\x81\x8b\xe3\x81\xae\xe3\x82\x84\xe3\x81\xbe\n" // kano yama
+            "\n"
+            "\xe3\x81\x93\xe3\x81\xb6\xe3\x81\xaa\n"          // kobuna
+            "\xe3\x81\xa4\xe3\x82\x8a\xe3\x81\x97\n"          // tsurishi
+            "\xe3\x81\x8b\xe3\x81\xae\xe3\x81\x8b\xe3\x82\x8f\n"); // kano kawa
+        {
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText (userLyrics);
+            p.setLyricsStartBar (1); // After = La la la default
+            noteAt (p, 12.0);
+            check (p.getDebugLastSungWord() == kana ("\xe3\x82\xa6")
+                   && ! p.getDebugBeyondLyrics(),
+                   "v1.4: user song, bar 5 start sings u (not la)");
+            noteAt (p, 13.0); noteAt (p, 14.0);
+            check (p.getDebugLastSungWord() == kana ("\xe3\x82\xae")
+                   && p.getDebugSungSyllableCount() == 3,
+                   "v1.4: user song, usagi sung in bar 5");
+            noteAt (p, 15.0); noteAt (p, 16.0); noteAt (p, 17.0);
+            noteAt (p, 18.0); noteAt (p, 19.0); noteAt (p, 20.0);
+            noteAt (p, 21.0); // bar 8 empty line: leftover ma
+            check (p.getDebugLastSungWord() == kana ("\xe3\x81\xbe"),
+                   "v1.4: user song, empty line bar carries leftover");
+            noteAt (p, 24.0); // bar 9: kobuna
+            check (p.getDebugLastSungWord() == kana ("\xe3\x81\x93"),
+                   "v1.4: user song, next lyric line at its bar");
+        }
+        {
+            // Same song played from bar 1 with no notes until
+            // bar 5: sync must survive the silent intro.
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText (userLyrics);
+            for (double q = 0.0; q < 12.0; q += 0.5)
+            {
+                p.setTransportOverride (q, 3, 4, true);
+                renderEvents (p, {}, 0.05);
+            }
+            noteAt (p, 12.0);
+            check (p.getDebugLastSungWord() == kana ("\xe3\x82\xa6")
+                   && ! p.getDebugBeyondLyrics(),
+                   "v1.4: user song, silent intro then bar 5 sings u");
+        }
+        {
+            // Legacy "|" at each lyric line (and on empty
+            // lines) is whitespace now: same result.
+            const auto withBars = kana (
+                "|\n|\n|\n|\n"
+                "\xe3\x82\xa6\xe3\x82\xb5\xe3\x82\xae |\n"
+                "\xe3\x81\x8a\xe3\x81\x84\xe3\x81\x97 |\n"
+                "\xe3\x81\x8b\xe3\x81\xae\xe3\x82\x84\xe3\x81\xbe |\n"
+                "|\n"
+                "\xe3\x81\x93\xe3\x81\xb6\xe3\x81\xaa |\n"
+                "\xe3\x81\xa4\xe3\x82\x8a\xe3\x81\x97 |\n"
+                "\xe3\x81\x8b\xe3\x81\xae\xe3\x81\x8b\xe3\x82\x8f |\n");
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText (withBars);
+            noteAt (p, 12.0); noteAt (p, 13.0); noteAt (p, 14.0);
+            check (p.getDebugLastSungWord() == kana ("\xe3\x82\xae")
+                   && ! p.getDebugBeyondLyrics(),
+                   "v1.4: legacy | lyrics sing usagi at bar 5");
+            // Old default style on one line still sings.
+            P p2; p2.prepareToPlay (SR, 512);
+            p2.setLyricsText ("amazing || grace how |");
+            noteAt (p2, 0.0);
+            check (p2.getDebugLastSungWord() == "amazing",
+                   "v1.4: legacy || on one line still sings");
+        }
+        {
+            // Carry-over: more syllables than notes in the
+            // bar, next line empty, then a lyric line.
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText (kana (
+                "\xe3\x81\x82\xe3\x81\x84\xe3\x81\x86\xe3\x81\x88\xe3\x81\x8a\n"
+                "\n"
+                "\xe3\x81\x8b\xe3\x81\x8d\xe3\x81\x8f\n")); // aiueo / / kakiku
+            noteAt (p, 0.0); noteAt (p, 1.0); noteAt (p, 2.0);
+            noteAt (p, 3.0); // empty bar: leftover e
+            check (p.getDebugLastSungWord() == kana ("\xe3\x81\x88"),
+                   "v1.4: carry-over sings leftover in empty bar");
+            noteAt (p, 4.0); // o
+            noteAt (p, 5.0); // extra: melisma, no early advance
+            check (p.getDebugLastSungWord() == kana ("\xe3\x81\x8a")
+                   && p.getDebugSungSyllableCount() == 5,
+                   "v1.4: empty bar extra note melisma");
+            noteAt (p, 6.0); // ka
+            check (p.getDebugLastSungWord() == kana ("\xe3\x81\x8b"),
+                   "v1.4: next lyric line head after carry bar");
+        }
+        {
+            // Leftover discarded at a lyric line's bar head.
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText (kana (
+                "\xe3\x81\x82\xe3\x81\x84\xe3\x81\x86\xe3\x81\x88\xe3\x81\x8a\n"
+                "\xe3\x81\x8b\xe3\x81\x8d\xe3\x81\x8f\n"));
+            noteAt (p, 0.0); noteAt (p, 1.0); noteAt (p, 2.0);
+            noteAt (p, 3.0);
+            check (p.getDebugLastSungWord() == kana ("\xe3\x81\x8b"),
+                   "v1.4: leftover discarded at lyric line head");
+        }
+        {
+            // Mid-bar start: silent (no melisma) until the
+            // next bar, held note across the head stays
+            // silent, re-struck note sings the line head.
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText (userLyrics);
+            p.setTransportOverride (13.0, 3, 4, true); // bar 5 beat 2
+            auto waitBuf = renderEvents (p, { noteOnAt (0.0, 60, 0.9f) }, 0.6);
+            check (p.getDebugSungSyllableCount() == 0
+                   && p.getDebugLastSungWord() == "(waiting)"
+                   && statsOf (waitBuf, 0.2, 0.55).rms < 0.01,
+                   "v1.4: mid-bar start silent, no melisma");
+            // Hold that note across the bar head: still silent.
+            p.setTransportOverride (15.0, 3, 4, true); // bar 6 head
+            auto heldBuf = renderEvents (p, {}, 0.6);
+            check (statsOf (heldBuf, 0.2, 0.55).rms < 0.01
+                   && p.getDebugSungSyllableCount() == 0,
+                   "v1.4: note held over bar head stays silent");
+            // A new note at/after the head sings line 6 head,
+            // even while the silent note is still held.
+            noteAt (p, 15.0, 64);
+            check (p.getDebugLastSungWord() == kana ("\xe3\x81\x8a"),
+                   "v1.4: new note after head sings that line");
+            renderEvents (p, { noteOffAt (0.0, 60) }, 0.1);
+            // Seek into mid-bar behaves the same.
+            noteAt (p, 19.0); // bar 7 beat 2 (seek jump)
+            check (p.getDebugLastSungWord() == "(waiting)",
+                   "v1.4: seek to mid-bar waits");
+            noteAt (p, 21.0); // bar 8 empty line: anchor = kano yama head
+            check (p.getDebugLastSungWord() == kana ("\xe3\x81\x8b"),
+                   "v1.4: wait ends at empty bar, previous line head");
+            // Loop fold-back to mid-bar waits too.
+            noteAt (p, 13.0);
+            check (p.getDebugLastSungWord() == "(waiting)",
+                   "v1.4: loop fold-back to mid-bar waits");
+            noteAt (p, 15.0);
+            check (p.getDebugLastSungWord() == kana ("\xe3\x81\x8a"),
+                   "v1.4: after loop wait, next bar line sings");
+        }
+        {
+            // Tolerance: sync capture within 0.1 beat of the
+            // head sings; 0.25 beat (second 16th) waits.
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText (userLyrics);
+            noteAt (p, 12.05);
+            check (p.getDebugLastSungWord() == kana ("\xe3\x82\xa6"),
+                   "v1.4: start 0.05 beat past head sings");
+            P p2; p2.prepareToPlay (SR, 512);
+            p2.setLyricsText (userLyrics);
+            noteAt (p2, 12.25);
+            check (p2.getDebugLastSungWord() == "(waiting)"
+                   && p2.getDebugSungSyllableCount() == 0,
+                   "v1.4: start 0.25 beat past head waits");
+        }
+        {
+            // Trailing empty lines are carry-over bars; a
+            // single trailing newline is only a terminator.
+            const auto parsed1 = keisoplug::parseLyrics (kana (
+                "\xe3\x81\x82\xe3\x81\x84\xe3\x81\x86\xe3\x81\x88\xe3\x81\x8a\n"));
+            const auto parsed2 = keisoplug::parseLyrics (kana (
+                "\xe3\x81\x82\xe3\x81\x84\xe3\x81\x86\xe3\x81\x88\xe3\x81\x8a\n\n\n"));
+            check (parsed1.lines.size() == 1 && parsed2.lines.size() == 3,
+                   "v1.4: trailing newline vs trailing empty lines");
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText (kana (
+                "\xe3\x81\x82\xe3\x81\x84\xe3\x81\x86\xe3\x81\x88\xe3\x81\x8a\n\n\n"));
+            noteAt (p, 0.0); noteAt (p, 1.0); noteAt (p, 2.0);
+            noteAt (p, 3.0); noteAt (p, 4.0); // leftover e o
+            noteAt (p, 5.0); // extra: melisma
+            noteAt (p, 6.0); // second empty bar: melisma
+            check (p.getDebugLastSungWord() == kana ("\xe3\x81\x8a")
+                   && ! p.getDebugBeyondLyrics(),
+                   "v1.4: trailing empty bars melisma, not after yet");
+            noteAt (p, 9.0); // past last line: after mode
+            check (p.getDebugLastSungWord()
+                       == kana ("\xe3\x83\xa9")
+                   && p.getDebugBeyondLyrics(),
+                   "v1.4: after mode starts past trailing empties");
+        }
+        {
+            // Intro empty lines with notes: silent (nothing
+            // sung yet), then the lyric line sings.
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText (userLyrics);
+            p.setTransportOverride (0.0, 3, 4, true);
+            auto introBuf = renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
+                                               noteOffAt (0.4, 60) }, 0.6);
+            check (p.getDebugSungSyllableCount() == 0
+                   && statsOf (introBuf, 0.2, 0.55).rms < 0.01,
+                   "v1.4: intro empty line notes are silent");
+            noteAt (p, 12.0);
+            check (p.getDebugLastSungWord() == kana ("\xe3\x82\xa6"),
+                   "v1.4: lyric line after intro empties sings");
+        }
+        {
+            // 300 ms gap-skip must not break the line-head
+            // reset: amazing (3 syl) then grace line; a long
+            // gap before the bar head still starts grace.
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText ("amazing\ngrace how");
+            noteAt (p, 0.0); // a-
+            renderEvents (p, {}, 0.6); // >300 ms gap
+            noteAt (p, 3.0); // bar 2 head
+            check (p.getDebugLastSungWord() == "grace",
+                   "v1.4: gap-skip does not break line-head reset");
+            // Gap-skip inside a line still skips the word rest.
+            P p2; p2.prepareToPlay (SR, 512);
+            p2.setLyricsText ("amazing grace how");
+            noteAt (p2, 0.0); // a-
+            renderEvents (p2, {}, 0.6);
+            noteAt (p2, 1.0);
+            check (p2.getDebugLastSungWord() == "grace",
+                   "v1.4: gap-skip still skips word rest in line");
+        }
+        {
+            // Empty lyrics + mid-bar start: wait applies too.
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText ("");
+            noteAt (p, 1.0); // bar 1 beat 2
+            check (p.getDebugLastSungWord() == "(waiting)",
+                   "v1.4: empty lyrics mid-bar start waits");
+            noteAt (p, 3.0);
+            check (p.getDebugLastSungWord()
+                       == kana ("\xe3\x83\xa9"),
+                   "v1.4: empty lyrics sing after mode next bar");
         }
     }
 
@@ -2036,8 +2434,8 @@ int main (int argc, char* argv[])
             lyricsEd->moveCaretToEnd();
             lyricsEd->insertTextAtCaret (usagi);
             lyricsEd->insertTextAtCaret ("\n");
-            lyricsEd->insertTextAtCaret (line2 + " |\n");
-            lyricsEd->insertTextAtCaret ("grace how |");
+            lyricsEd->insertTextAtCaret (line2 + "\n");
+            lyricsEd->insertTextAtCaret ("grace how");
             // TextEditor::onTextChange is delivered as an
             // async command message; run the dispatch loop
             // like a DAW message thread would. (The pre-save
@@ -2325,7 +2723,7 @@ int main (int argc, char* argv[])
         P p; p.prepareToPlay (SR, 512);
         const auto kana = juce::String::fromUTF8 (
             "\xe3\x82\xa6\xe3\x82\xb5\xe3\x82\xae\n\n"
-            "\xe3\x82\xaa\xe3\x82\xa4\xe3\x82\xb7 |");
+            "\xe3\x82\xaa\xe3\x82\xa4\xe3\x82\xb7");
         p.setLyricsText (kana);
         std::unique_ptr<juce::AudioProcessorEditor> editorBase (
             p.createEditorIfNeeded());
