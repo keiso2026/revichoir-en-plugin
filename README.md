@@ -61,8 +61,12 @@
   プラグインから知る手段がないため、同じフォルダへの
   自動保存はできず、初回にSaveで場所を選ぶ形です
   （選んだパスはプロジェクトに覚えます）
-- 音色はプリセット選択中心で、エンジンとノブは「Sound」
-  パネルに隠れています（既定は閉）。Outputは右下常時表示
+- 画面は左右レイアウト（v1.5.0、940×560）：左半分が
+  プリセット選択と歌詞欄（幅438×高さ288、約13行）、
+  右半分がエンジン切替とノブの常時表示です。ノブは
+  VOICE／ARTICULATION／ENSEMBLE／VIBRATOの4つの枠に
+  分かれ、各枠の主なノブが大きく表示されます。
+  Outputは右下に大きく表示されます
 - 楽器プラグインのためONチェックボックス／バイパス／Mixはありません
 - ファクトリープリセット14種、ユーザープリセット保存／削除
   （「User: 名前」表示）、A/B比較（A→Bコピー付き、DAWプロジェクト
@@ -76,14 +80,12 @@ Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.3.0 Mac build succeeded (GitHub Actions run #6,
-artifact ReviChoirEN-macOS). v1.4.0 simplifies the lyrics
-rule to one line = one bar (empty line = carry-over bar,
-lyric line heads always restart at the line head, legacy
-"|" read as whitespace) and waits silently until the next
-bar when playback starts mid-bar; verified on Linux
-locally, waiting for ご主人様's separate GitHub upload /
-Mac build instruction.
+Status: v1.4.1 Mac build succeeded (GitHub Actions run #8,
+artifact ReviChoirEN-macOS-v1.4.1). v1.5.0 refreshes the
+GUI to a left/right layout (lyrics left, categorized knob
+frames right, no Sound panel); verified on Linux locally,
+waiting for ご主人様's separate GitHub upload / Mac build
+instruction.
 See SPEC.md and PROGRESS.md.
 
 ## MIDI CC
@@ -187,13 +189,25 @@ done
      小節が合ってAmazing Graceを歌うこと
    - 現在の行・単語表示が追従すること、辞書にない単語が
      赤字で出ること
-   - Soundパネルの開閉とエンジン3種（FOF／VOSIM／PAF）の
+   - 左右レイアウト（歌詞欄の折り返し・追従、ノブの枠分け）とエンジン3種（FOF／VOSIM／PAF）の
      聴き比べ
    - 和音で同じ音節を一緒に歌うこと
    - プリセット切替、A/B比較、ユーザープリセットの保存／削除
    - Outputの音量感（プリセット切替でOutputが変わらないこと）
 
 ## Changelog
+
+### v1.5.0
+
+- GUI layout refresh (940x560, left/right): lyrics side on
+  the left (preset, lyrics editor 438x288 with the
+  bar-number gutter, Start bar / After lyrics, lyrics
+  file buttons, current syllable display), engine buttons
+  and knobs always visible on the right, grouped in four
+  category frames (VOICE / ARTICULATION / ENSEMBLE /
+  VIBRATO) with each frame's main knob larger. The Sound
+  panel is gone. Parameters, state format, DSP and lyrics
+  handling are unchanged.
 
 ### v1.4.1
 

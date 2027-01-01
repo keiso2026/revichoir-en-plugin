@@ -1,5 +1,36 @@
 # ReviChoir EN 進捗メモ
 
+## 現在地（2027-01-01、v1.5.0ローカル実装・未ビルド）
+
+- v1.4.1はGitHub反映・Macビルド成功済み（Actions実行#8、
+  成果物ReviChoirEN-macOS-v1.4.1）。DAW確認待ち。
+- v1.5.0でGUIを左右レイアウトに刷新（2027-01-01、
+  ご主人様の提案・モック承認「この分類で実装して」。
+  モックは layout-mock-leftright2.png、ローカルのみ）。
+  全体940×560。左半分が歌詞まわり（プリセット選択、
+  歌詞欄438×288・約13行、Start bar／After lyrics、
+  歌詞ファイルボタン、現在歌唱表示）、右半分が
+  エンジン切替とノブ常時表示。旧Sound開閉パネルは廃止。
+  ノブは4つのカテゴリー枠（VOICE：Formant大＋4小、
+  ARTICULATION：Cons Level大＋4小、ENSEMBLE：Voices
+  やや大＋Detune／Width小、VIBRATO：Vib Rate／Depth小）。
+  Vel Sensは枠なし小、PANIC・A/B（「>」28px維持）、
+  OUTPUT右下大、バージョン右上。
+- パラメーターID・順序・保存形式・DSP・歌詞処理は不変
+  （見た目だけ）。歌詞欄が狭くなってもガター・折り返し・
+  追従・現在行ハイライトは既存テストで確認。
+- 検証：Linux全ターゲットビルド成功、テスト288項目中
+  287項目合格（不合格はPAF最悪条件CPUのみ、共有VM）。
+  Soundパネル開閉の旧テスト2項目はレイアウト刷新で
+  削除し、サイズ確認を940×560／歌詞欄438×288に更新。
+  ui-capture.png再撮影・目視確認済み（v1.5.0表示、
+  枠・ラベルの溢れ／重なり／欠けなし、モックと一致）。
+- GitHub反映・Macビルドは別途指示待ち（未実施）。
+  次回ビルドの変更ファイル：CMakeLists.txt、SPEC.md、
+  README.md、PROGRESS.md、Source/PluginEditor.h、
+  Source/PluginEditor.cpp、Test/TestMain.cpp、
+  Tools/CaptureMain.cpp。
+
 ## 現在地（2027-01-01、v1.4.1ローカル実装・未ビルド）
 
 - ご主人様の報告「再生開始した場所の最初の音が出ません」
