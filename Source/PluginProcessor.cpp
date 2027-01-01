@@ -14,16 +14,17 @@ ReviChoirENAudioProcessor::ReviChoirENAudioProcessor()
       apvts (*this, nullptr, "Parameters", createParameterLayout())
 {
     presetParameter = apvts.getRawParameterValue (presetParameterID);
-    const char* const rawIDs[18] = {
+    const char* const rawIDs[20] = {
         engineParameterID, formantParameterID, bandwidthParameterID,
         grainParameterID, brightnessParameterID, breathParameterID,
         consonantLevelParameterID, consonantTimeParameterID,
         codaLevelParameterID, diphthongParameterID,
         glideParameterID, voicesParameterID, detuneParameterID,
         widthParameterID, vibratoRateParameterID,
-        vibratoDepthParameterID, velSensParameterID, outputParameterID
+        vibratoDepthParameterID, velSensParameterID, outputParameterID,
+        portamentoParameterID, monoParameterID
     };
-    for (int i = 0; i < 18; ++i)
+    for (int i = 0; i < 20; ++i)
         rawParams[(size_t) i] = apvts.getRawParameterValue (rawIDs[i]);
     // MIDI CC assignments (SPEC 4.4/6). CC20-32 are
     // undefined in the MIDI spec (general purpose), so they do
@@ -47,6 +48,8 @@ ReviChoirENAudioProcessor::ReviChoirENAudioProcessor()
         { 30, velSensParameterID },        // 0..100
         { 31, codaLevelParameterID },      // -24..+12 dB
         { 32, diphthongParameterID },      // 0..100
+        { 33, portamentoParameterID },     // off / on (v1.8.0)
+        { 34, monoParameterID },           // off / on (v1.8.0)
         { 74, formantParameterID },        // -50..+50 %
     };
     for (const auto& e : ccTable)
@@ -156,6 +159,18 @@ ReviChoirENAudioProcessor::createParameterLayout()
     layout.add (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { presetParameterID, 1 }, "Preset",
         factoryPresetNames(), 0));
+    // Portamento (v1.8.0), appended last so every existing
+    // parameter keeps its ID and position; old projects and
+    // presets simply have no entry and read the default
+    // (off = the pre-v1.8.0 crossfade behaviour).
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { portamentoParameterID, 1 }, "Portamento",
+        false));
+    // Monophonic mode (v1.8.0), likewise appended.
+    // Default off = polyphonic as before.
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { monoParameterID, 1 }, "Mono",
+        false));
     return layout;
 }
 
@@ -190,7 +205,9 @@ const char* const snapIDs[] = {
     ReviChoirENAudioProcessor::widthParameterID,
     ReviChoirENAudioProcessor::vibratoRateParameterID,
     ReviChoirENAudioProcessor::vibratoDepthParameterID,
-    ReviChoirENAudioProcessor::velSensParameterID
+    ReviChoirENAudioProcessor::velSensParameterID,
+    ReviChoirENAudioProcessor::portamentoParameterID,
+    ReviChoirENAudioProcessor::monoParameterID
 };
 } // namespace
 
@@ -289,7 +306,7 @@ void ReviChoirENAudioProcessor::applyPresetIfChanged()
 namespace
 {
 // Factory preset values in snapIDs order (SPEC section 7: every
-// preset sets ALL seventeen sound parameters, Engine included;
+// preset sets ALL nineteen sound parameters, Engine included;
 // Output and the selected syllable are never touched). One
 // table feeds both applyFactoryPreset() and the preset-modified
 // reference, so the " *" indicator can never disagree with
@@ -298,35 +315,35 @@ struct FactoryPresetValues
 {
     float engine, formant, bandwidth, grain, brightness, breath,
           consLevel, consTime, codaLevel, diphthong, glide, voices,
-          detune, width, vibRate, vibDepth, velSens;
+          detune, width, vibRate, vibDepth, velSens, portamento, mono;
 };
-//        eng form  bw grain bright breath consL consT codaL diph glide voi det width vibR  vibD velS
+//        eng form  bw grain bright breath consL consT codaL diph glide voi det width vibR  vibD velS porta mono
 const FactoryPresetValues factoryPresets[14] = {
-    { 0,   0, 100, 50, 50, 20,  0, 100,  0, 70, 60, 3, 12, 60, 5.5f, 25, 70 }, // 001 FOF Choir (default)
-    { 0,  10,  90, 55, 60, 15,  0, 100,  0, 80, 80, 1,  0, 20, 5.8f, 45, 80 }, // 002 Soprano Solo
-    { 0,  -5, 110, 40, 45, 35, -2, 110, -2, 60, 90, 4, 18, 90, 5.2f, 30, 60 }, // 003 Cathedral Choir
-    { 1,   0, 100, 50, 50, 15,  0, 100,  0, 70, 60, 3, 12, 60, 5.5f, 25, 70 }, // 004 VOSIM Choir
-    { 1,  -5,  80, 65, 55,  5, -6,  90, -6, 50, 40, 2,  6, 40, 5.5f, 10, 60 }, // 005 VOSIM Organ Voice
-    { 2,   0, 100, 50, 55, 20,  0, 100,  0, 70, 60, 3, 12, 60, 5.5f, 25, 70 }, // 006 PAF Choir
-    { 2,   8,  90, 60, 65, 12,  0, 100,  0, 80, 70, 1,  0, 20, 5.8f, 40, 80 }, // 007 PAF Solo
-    { 0,  35, 100, 55, 65, 25,  2, 100,  2, 80, 50, 3, 14, 60, 6.0f, 30, 70 }, // 008 Child Choir
-    { 0, -30, 110, 45, 35, 12, -2, 110, -2, 60, 80, 3, 10, 55, 5.0f, 20, 70 }, // 009 Deep Choir
-    { 0,   5, 120, 35, 40, 85, -4, 110, -4, 70, 70, 3, 12, 70, 5.5f, 15, 60 }, // 010 Whisper Choir
-    { 0,  12,  90, 80, 90, 18,  2,  95,  2, 80, 50, 3, 12, 65, 5.6f, 25, 75 }, // 011 Bright Choir
-    { 0, -12, 150, 30, 20, 15, -3, 110, -3, 60, 80, 4, 14, 70, 5.2f, 25, 65 }, // 012 Dark Choir
-    { 0,   0,  95, 55, 60, 15,  4, 120,  4, 80, 50, 3, 10, 55, 5.5f, 20, 75 }, // 013 Clear Diction
-    { 0,   0, 110, 40, 45, 25, -6,  90, -6, 60, 80, 3, 14, 70, 5.5f, 30, 65 }, // 014 Soft Diction
+    { 0,   0, 100, 50, 50, 20,  0, 100,  0, 70, 60, 3, 12, 60, 5.5f, 25, 70, 0, 0 }, // 001 FOF Choir (default)
+    { 0,  10,  90, 55, 60, 15,  0, 100,  0, 80, 80, 1,  0, 20, 5.8f, 45, 80, 0, 0 }, // 002 Soprano Solo
+    { 0,  -5, 110, 40, 45, 35, -2, 110, -2, 60, 90, 4, 18, 90, 5.2f, 30, 60, 0, 0 }, // 003 Cathedral Choir
+    { 1,   0, 100, 50, 50, 15,  0, 100,  0, 70, 60, 3, 12, 60, 5.5f, 25, 70, 0, 0 }, // 004 VOSIM Choir
+    { 1,  -5,  80, 65, 55,  5, -6,  90, -6, 50, 40, 2,  6, 40, 5.5f, 10, 60, 0, 0 }, // 005 VOSIM Organ Voice
+    { 2,   0, 100, 50, 55, 20,  0, 100,  0, 70, 60, 3, 12, 60, 5.5f, 25, 70, 0, 0 }, // 006 PAF Choir
+    { 2,   8,  90, 60, 65, 12,  0, 100,  0, 80, 70, 1,  0, 20, 5.8f, 40, 80, 0, 0 }, // 007 PAF Solo
+    { 0,  35, 100, 55, 65, 25,  2, 100,  2, 80, 50, 3, 14, 60, 6.0f, 30, 70, 0, 0 }, // 008 Child Choir
+    { 0, -30, 110, 45, 35, 12, -2, 110, -2, 60, 80, 3, 10, 55, 5.0f, 20, 70, 0, 0 }, // 009 Deep Choir
+    { 0,   5, 120, 35, 40, 85, -4, 110, -4, 70, 70, 3, 12, 70, 5.5f, 15, 60, 0, 0 }, // 010 Whisper Choir
+    { 0,  12,  90, 80, 90, 18,  2,  95,  2, 80, 50, 3, 12, 65, 5.6f, 25, 75, 0, 0 }, // 011 Bright Choir
+    { 0, -12, 150, 30, 20, 15, -3, 110, -3, 60, 80, 4, 14, 70, 5.2f, 25, 65, 0, 0 }, // 012 Dark Choir
+    { 0,   0,  95, 55, 60, 15,  4, 120,  4, 80, 50, 3, 10, 55, 5.5f, 20, 75, 0, 0 }, // 013 Clear Diction
+    { 0,   0, 110, 40, 45, 25, -6,  90, -6, 60, 80, 3, 14, 70, 5.5f, 30, 65, 0, 0 }, // 014 Soft Diction
 };
 } // namespace
 
 void ReviChoirENAudioProcessor::applyFactoryPreset (int index)
 {
     const auto& pr = factoryPresets[juce::jlimit (0, 13, index)];
-    const float values[17] = { pr.engine, pr.formant, pr.bandwidth,
+    const float values[19] = { pr.engine, pr.formant, pr.bandwidth,
         pr.grain, pr.brightness, pr.breath, pr.consLevel, pr.consTime,
         pr.codaLevel, pr.diphthong, pr.glide, pr.voices, pr.detune,
-        pr.width, pr.vibRate, pr.vibDepth, pr.velSens };
-    for (int i = 0; i < 17; ++i)
+        pr.width, pr.vibRate, pr.vibDepth, pr.velSens, pr.portamento, pr.mono };
+    for (int i = 0; i < 19; ++i)
         setParameterValue (snapIDs[i], values[i]);
 }
 
@@ -336,11 +353,11 @@ ReviChoirENAudioProcessor::getFactoryPresetReference (int index) const
     keisoplug::ParameterSnapshot s;
     s.initialised = true;
     const auto& pr = factoryPresets[juce::jlimit (0, 13, index)];
-    const float values[17] = { pr.engine, pr.formant, pr.bandwidth,
+    const float values[19] = { pr.engine, pr.formant, pr.bandwidth,
         pr.grain, pr.brightness, pr.breath, pr.consLevel, pr.consTime,
         pr.codaLevel, pr.diphthong, pr.glide, pr.voices, pr.detune,
-        pr.width, pr.vibRate, pr.vibDepth, pr.velSens };
-    for (int i = 0; i < 17; ++i)
+        pr.width, pr.vibRate, pr.vibDepth, pr.velSens, pr.portamento, pr.mono };
+    for (int i = 0; i < 19; ++i)
         s.values[snapIDs[i]] = values[i];
     return s;
 }
@@ -422,6 +439,8 @@ keisoplug::ChoirParams ReviChoirENAudioProcessor::readChoirParams()
     cp.vibratoDepthCents = get (15);
     cp.velSensPct = get (16);
     cp.outputDb = get (17);
+    cp.portamento = get (18) > 0.5f;
+    cp.mono = get (19) > 0.5f;
     return cp;
 }
 
@@ -442,14 +461,20 @@ void ReviChoirENAudioProcessor::handleMidiMessage (const juce::MidiMessage& msg)
         if (note >= 48)
         {
             bool sounding = true; // unknown note: old behaviour
+            bool wasLastSounding = false;
             for (int i = 0; i < heldLyricCount; ++i)
                 if (heldLyricNotes[i] == note)
                 {
                     sounding = heldLyricKinds[i] == HeldKind::Sounding;
+                    wasLastSounding = sounding;
+                    for (int j = i + 1; j < heldLyricCount; ++j)
+                        if (heldLyricKinds[j] == HeldKind::Sounding)
+                            wasLastSounding = false;
                     for (int j = i + 1; j < heldLyricCount; ++j)
                     {
                         heldLyricNotes[j - 1] = heldLyricNotes[j];
                         heldLyricKinds[j - 1] = heldLyricKinds[j];
+                        heldLyricVels[j - 1] = heldLyricVels[j];
                     }
                     --heldLyricCount;
                     break;
@@ -460,7 +485,30 @@ void ReviChoirENAudioProcessor::handleMidiMessage (const juce::MidiMessage& msg)
             // releasing one must not cut a sounding note that
             // happens to share the pitch.
             if (sounding)
-                dsp.noteOff (note);
+            {
+                // Mono note-off return (v1.8.0): releasing
+                // the current note while an earlier note is
+                // still held returns the pitch to that note
+                // (last-note-priority stack), without
+                // advancing the syllable. Releasing a
+                // non-current stack note changes nothing.
+                int returnNote = -1;
+                float returnVel = 0.9f;
+                if (wasLastSounding
+                    && rawParams[19]->load() > 0.5f)
+                    for (int i = heldLyricCount - 1; i >= 0; --i)
+                        if (heldLyricKinds[i] == HeldKind::Sounding)
+                        {
+                            returnNote = heldLyricNotes[i];
+                            returnVel = heldLyricVels[i];
+                            break;
+                        }
+                if (returnNote >= 0)
+                    dsp.monoReturnToNote (returnNote, returnVel);
+                else if (wasLastSounding
+                         || rawParams[19]->load() <= 0.5f)
+                    dsp.noteOff (note);
+            }
         }
     }
     else if (msg.isPitchWheel())
@@ -738,12 +786,13 @@ void ReviChoirENAudioProcessor::singAfterLyricsNote (int note,
     if (transportKnown)
         lyricLastNoteBarIndex = (int) std::floor (
             transportPpq / transportBeatsPerBar + 1.0e-6);
-    auto addHeld = [this, note] (HeldKind kind)
+    auto addHeld = [this, note, velocity] (HeldKind kind)
     {
         if (heldLyricCount < 32)
         {
             heldLyricNotes[heldLyricCount] = note;
             heldLyricKinds[heldLyricCount] = kind;
+            heldLyricVels[heldLyricCount] = velocity;
             ++heldLyricCount;
         }
     };
@@ -790,16 +839,18 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
             {
                 heldLyricNotes[j - 1] = heldLyricNotes[j];
                 heldLyricKinds[j - 1] = heldLyricKinds[j];
+                heldLyricVels[j - 1] = heldLyricVels[j];
             }
             --heldLyricCount;
             break;
         }
-    auto addHeld = [this, note] (HeldKind kind = HeldKind::Sounding)
+    auto addHeld = [this, note, velocity] (HeldKind kind = HeldKind::Sounding)
     {
         if (heldLyricCount < 32)
         {
             heldLyricNotes[heldLyricCount] = note;
             heldLyricKinds[heldLyricCount] = kind;
+            heldLyricVels[heldLyricCount] = velocity;
             ++heldLyricCount;
         }
     };

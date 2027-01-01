@@ -370,6 +370,14 @@ private:
     // Engine selection, top of the right half.
     std::array<juce::TextButton, 3> engineButtons;
     juce::Label engineCaption;
+    // Portamento toggle (v1.8.0), right end of the engine
+    // row. Off = the pre-v1.8.0 voice crossfade.
+    juce::TextButton portamentoButton { "Portamento" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>
+        portamentoAttachment;
+    juce::TextButton monoButton { "Mono" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>
+        monoAttachment;
 
     struct SliderWithLabel { juce::Slider slider; juce::Label label; };
     // VOICE frame.

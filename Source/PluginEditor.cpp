@@ -285,6 +285,25 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
         };
     }
     refreshEngineButtons();
+    // Portamento toggle (v1.8.0): a plain toggle button
+    // bound to the appended bool parameter. Destruction
+    // order: the attachment member is declared after the
+    // button, so it is destroyed first.
+    setupSelectButton (portamentoButton, "Portamento");
+    portamentoButton.setTooltip (
+        "Overlapping notes slide in pitch; slide time "
+        "follows the new note's velocity (higher = faster)");
+    portamentoAttachment =
+        std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+            apvts, ReviChoirENAudioProcessor::portamentoParameterID,
+            portamentoButton);
+    setupSelectButton (monoButton, "Mono");
+    monoButton.setTooltip (
+        "Monophonic: one pitch at a time, last note wins");
+    monoAttachment =
+        std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+            apvts, ReviChoirENAudioProcessor::monoParameterID,
+            monoButton);
     refreshLyricDisplay();
 
     // --- Knobs, category order (SPEC section 6) ---
@@ -958,7 +977,11 @@ void ReviChoirENAudioProcessorEditor::resized()
     engineCaption.setBounds (rightX, 48, 56, 32);
     for (int i = 0; i < 3; ++i)
         engineButtons[(size_t) i].setBounds (
-            rightX + 62 + i * 100, 48, 94, 32);
+            rightX + 62 + i * 78, 48, 72, 32);
+    // Portamento + Mono toggles fill the rest of the
+    // engine row (rightX + 302 .. rightX + rightW).
+    portamentoButton.setBounds (rightX + 302, 48, 84, 32);
+    monoButton.setBounds (rightX + 392, 48, rightW - 392, 32);
 
     // Knob placement: label on top, rotary below (its value
     // box is part of the slider bounds). Large knobs get a

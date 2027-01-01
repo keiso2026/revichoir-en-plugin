@@ -135,6 +135,17 @@ struct ChoirParams
     float vibratoDepthCents = 25.0f;
     float velSensPct = 70.0f;
     float outputDb = 0.0f;
+    // Portamento (v1.8.0): when on, an overlapping (legato)
+    // melody note slides in pitch from the previous note
+    // instead of only crossfading voices; the slide time is
+    // set by the new note's velocity (see
+    // portamentoTimeMs()). Default off = the v1.7.1
+    // behaviour exactly.
+    bool portamento = false;
+    // Monophonic mode (v1.8.0): one pitch at a time,
+    // last-note priority. Ensemble sub-voices still
+    // detune around that pitch. Default off = polyphonic.
+    bool mono = false;
 };
 
 class PluginDSP
@@ -440,8 +451,15 @@ public:
                 removeHeld (heldNotes[0]);
                 v->note = note;
                 v->targetNote = (float) note;
-                v->velGain = velocityGainFor (velocity);
-                v->envTarget = v->velGain;
+                v->portaCoeff = portamentoCoeffFor (velocity, note,
+                                                     v->noteFloat);
+                if (v->portaCoeff <= 0.0f)
+                {
+                    v->velGain = velocityGainFor (velocity);
+                    v->envTarget = v->velGain;
+                }
+                // else: velocity set the slide time only;
+                // volume stays as the previous note's.
                 pushHeld (note);
                 applyVowelMorphIfPending();
                 return;
@@ -449,7 +467,13 @@ public:
         }
 
         // Chord addition: join the current syllable without
-        // repeating the onset.
+        // repeating the onset. In mono mode the pitch
+        // moves instead (last-note priority).
+        if (params.mono)
+        {
+            monoRetargetVoice (note, velocity);
+            return;
+        }
         startVoice (note, velocity);
         pushHeld (note);
     }
@@ -478,11 +502,32 @@ public:
         // sounds like the word-final consonant itself.
         bool shortVowel = false;
     };
+    // Portamento capture (v1.8.0): pitch to slide from,
+    // captured while the previous note is still held.
+    struct PortaInfo
+    {
+        bool valid = false;
+        float fromNote = 60.0f;
+        float coeff = 0.0f;
+        float timeMs = 0.0f;
+        // Volume inherited from the previous note: in a
+        // portamento legato transition the new note's
+        // velocity sets ONLY the slide time, never the
+        // volume (user decision 2027-01-02). Non-legato
+        // notes keep the usual Vel Sens behaviour.
+        float velGain = 1.0f;
+        float velBright = 0.0f;
+    };
     void noteOnSyllable (int note, float velocity, const SungSyllable& syl)
     {
+        // Portamento (v1.8.0): capture the pitch to slide
+        // FROM now, while the previous note is still held;
+        // by the time a queued articulation sounds (after
+        // the compressed coda) that note may be released.
+        const auto porta = capturePortamento (note, velocity);
         if (codaActive || pendingArticulation.valid)
         {
-            queuePendingArticulation (note, velocity, syl, false);
+            queuePendingArticulation (note, velocity, syl, false, porta);
             return;
         }
         if (pendingCodaCount > 0 && heldCount > 0 && stage == Stage::Vowel)
@@ -490,16 +535,27 @@ public:
             // Overlapping next syllable: sing the previous coda
             // first, then articulate this syllable.
             triggerPendingCoda();
-            queuePendingArticulation (note, velocity, syl, false);
+            queuePendingArticulation (note, velocity, syl, false, porta);
             return;
         }
-        articulateSyllable (note, velocity, syl);
+        articulateSyllable (note, velocity, syl, porta);
     }
     void noteOnMelisma (int note, float velocity)
     {
         if (codaActive || pendingArticulation.valid)
         {
-            queuePendingArticulation (note, velocity, SungSyllable {}, true);
+            queuePendingArticulation (note, velocity, SungSyllable {}, true,
+                                      PortaInfo {});
+            return;
+        }
+        if (params.mono && heldCount > 1 && stage == Stage::Vowel
+            && ! codaActive)
+        {
+            // Mono switched on over a held chord, or a
+            // chord held into a melisma: collapse to the
+            // single new pitch.
+            syllableAgeSamples = 0;
+            monoRetargetVoice (note, velocity);
             return;
         }
         if (heldCount > 0 && stage == Stage::Vowel && ! codaActive)
@@ -515,8 +571,16 @@ public:
                     removeHeld (heldNotes[0]);
                     v->note = note;
                     v->targetNote = (float) note;
-                    v->velGain = velocityGainFor (velocity);
-                    v->envTarget = v->velGain;
+                    // Portamento on: the melisma pitch change
+                    // uses the velocity slide time; off keeps
+                    // the Glide knob exactly as before.
+                    v->portaCoeff = portamentoCoeffFor (velocity, note,
+                                                         v->noteFloat);
+                    if (v->portaCoeff <= 0.0f)
+                    {
+                        v->velGain = velocityGainFor (velocity);
+                        v->envTarget = v->velGain;
+                    }
                     pushHeld (note);
                     return;
                 }
@@ -528,11 +592,44 @@ public:
         // Fresh melisma after silence: plain vowel, no onset.
         SungSyllable syl;
         syl.vowel = selectedVowel.load();
-        articulateSyllable (note, velocity, syl);
+        articulateSyllable (note, velocity, syl, PortaInfo {});
     }
     // Chord addition: same syllable, no re-articulation.
     void joinNote (int note, float velocity)
     {
+        if (params.mono)
+        {
+            // Monophonic last-note priority (v1.8.0): a
+            // note arriving inside the chord window does
+            // not add a pitch and does not advance the
+            // syllable; the single pitch moves to it
+            // (slide if portamento is on, crossfade if
+            // off). A queued syllable is retargeted the
+            // same way.
+            if (pendingArticulation.valid)
+            {
+                pendingArticulation.note = note;
+                pendingArticulation.velocity = velocity;
+                if (pendingArticulation.porta.valid)
+                {
+                    pendingArticulation.porta.coeff =
+                        portamentoCoeffFor (
+                            velocity, note,
+                            pendingArticulation.porta.fromNote);
+                    pendingArticulation.porta.timeMs =
+                        lastPortamentoTimeMs;
+                    if (pendingArticulation.porta.coeff <= 0.0f)
+                        pendingArticulation.porta.valid = false;
+                }
+                return;
+            }
+            if (heldCount > 0 && stage != Stage::Idle
+                && stage != Stage::Release)
+            {
+                monoRetargetVoice (note, velocity);
+                return;
+            }
+        }
         if (pendingArticulation.valid)
         {
             if (pendingChordCount < (int) pendingChordNotes.size())
@@ -550,6 +647,36 @@ public:
             return;
         }
         noteOnMelisma (note, velocity);
+    }
+    // Monophonic note-off return (v1.8.0): the current
+    // note was released while an earlier note is still
+    // held, so the pitch returns to that held note
+    // (classic last-note-priority stack) without
+    // advancing the syllable. Slide time, when
+    // portamento is on, comes from the returning note's
+    // original velocity; volume is unchanged either way
+    // when sliding. If the next syllable is still queued
+    // behind a coda, that syllable simply sounds at the
+    // returning pitch instead.
+    void monoReturnToNote (int note, float velocity)
+    {
+        if (pendingArticulation.valid)
+        {
+            pendingArticulation.note = note;
+            pendingArticulation.velocity = velocity;
+            pendingArticulation.released = false;
+            pendingArticulation.porta = PortaInfo {};
+            return;
+        }
+        if (heldCount > 0)
+        {
+            monoRetargetVoice (note, velocity);
+            return;
+        }
+        // Nothing sounding (coda tail): start the held
+        // note's voice under the current stage.
+        startVoice (note, velocity);
+        pushHeld (note);
     }
     int getPendingCodaCount() const { return pendingCodaCount; }
     bool hasPendingArticulation() const { return pendingArticulation.valid; }
@@ -647,6 +774,30 @@ public:
     }
     std::uint64_t getGrainLaunchCount() const { return grainLaunchCount; }
     int getHeldCount() const { return heldCount; }
+    // Portamento slide time (v1.8.0) from the NEW note's
+    // velocity: higher velocity = shorter slide. The time
+    // is the ~95% arrival time of the exponential pitch
+    // approach (tau = time / 3, same convention as Glide).
+    // Curve: 30 ms at velocity 127, 120 ms at 64, 300 ms
+    // at 1 (30 + 270 * ((127 - v) / 126) ^ 1.585).
+    static float portamentoTimeMs (float velocity01)
+    {
+        const float v = juce::jlimit (1.0f, 127.0f,
+                                      std::round (velocity01 * 127.0f));
+        const float x = (127.0f - v) / 126.0f;
+        return 30.0f + 270.0f * std::pow (x, 1.585f);
+    }
+    float getLastPortamentoTimeMs() const
+    { return lastPortamentoTimeMs; }
+    // Current pitch (fractional note) of the held melody
+    // voice, for pitch-trajectory tests. -1 = none held.
+    float getHeldVoiceNoteFloat() const
+    {
+        for (const auto& v : voices)
+            if (v.active && v.held)
+                return v.noteFloat;
+        return -1.0f;
+    }
     // VOSIM pulse count for one formant, as used by the renderer:
     // the grain knob caps the train length, the pitch period caps
     // how many whole pulses fit.
@@ -830,7 +981,9 @@ public:
             }
             if (stage == Stage::Vowel)
                 v.vibRamp = juce::jmin (1.0f, v.vibRamp + 1.0f / (0.35f * sr));
-            v.noteFloat += (v.targetNote - v.noteFloat) * glideCoeff;
+            v.noteFloat += (v.targetNote - v.noteFloat)
+                           * (v.portaCoeff > 0.0f ? v.portaCoeff
+                                                  : glideCoeff);
             // Brightness multipliers depend on the voice (velocity
             // brightness), not the sub-voice: compute once here
             // instead of 3 pow() per sub-voice.
@@ -1289,6 +1442,9 @@ private:
         std::array<SubVoice, maxSubVoices> subs {};
         float noteFloat = 60.0f;
         float targetNote = 60.0f;
+        // Portamento pitch-approach coefficient for this
+        // voice (v1.8.0); 0 = use the Glide knob coefficient.
+        float portaCoeff = 0.0f;
         float env = 0.0f;
         float envTarget = 0.0f;
         float velGain = 1.0f;
@@ -1322,6 +1478,94 @@ private:
     float codaGain() const
     {
         return juce::Decibels::decibelsToGain (params.codaLevelDb);
+    }
+    // Portamento capture (v1.8.0): valid only for a single
+    // held melody note overlapped by a different pitch.
+    // Chords (several held notes), same pitch, and
+    // non-overlapping transitions never slide, so the
+    // existing chord / crossfade behaviour is untouched.
+    float portamentoCoeffFor (float velocity, int note,
+                              float fromNote)
+    {
+        if (! params.portamento
+            || std::abs ((float) note - fromNote) < 0.01f)
+            return 0.0f;
+        lastPortamentoTimeMs = portamentoTimeMs (velocity);
+        const float tau = juce::jmax (0.001f,
+                                      lastPortamentoTimeMs * 0.001f / 3.0f);
+        return 1.0f - std::exp (-1.0f / (tau * (float) sampleRate));
+    }
+    PortaInfo capturePortamento (int note, float velocity)
+    {
+        PortaInfo info;
+        if (! params.portamento || heldCount != 1
+            || stage == Stage::Idle || stage == Stage::Release)
+            return info;
+        const auto* v = findHeldVoice (heldNotes[0]);
+        if (v == nullptr)
+            return info;
+        info.coeff = portamentoCoeffFor (velocity, note, v->noteFloat);
+        if (info.coeff <= 0.0f)
+            return info;
+        info.valid = true;
+        info.fromNote = v->noteFloat;
+        info.timeMs = lastPortamentoTimeMs;
+        info.velGain = v->velGain;
+        info.velBright = v->velBright;
+        return info;
+    }
+    // Move the single sounding pitch to a new note
+    // (mono join / return / collapse). Portamento on +
+    // one held voice: retarget that voice in place and
+    // slide (velocity sets the time only, volume kept).
+    // Otherwise crossfade: old voices release over
+    // ~90 ms while the new voice attacks.
+    void monoRetargetVoice (int note, float velocity)
+    {
+        float fromNote = -1.0f;
+        float keepGain = 1.0f, keepBright = 0.0f;
+        if (heldCount > 0)
+            if (const auto* v = findHeldVoice (heldNotes[heldCount - 1]))
+            {
+                fromNote = v->noteFloat;
+                keepGain = v->velGain;
+                keepBright = v->velBright;
+            }
+        if (params.portamento && heldCount == 1 && fromNote >= 0.0f)
+        {
+            if (auto* v = findHeldVoice (heldNotes[0]))
+            {
+                const float coeff = portamentoCoeffFor (velocity, note,
+                                                         fromNote);
+                removeHeld (heldNotes[0]);
+                v->note = note;
+                v->targetNote = (float) note;
+                v->portaCoeff = coeff;
+                if (coeff <= 0.0f)
+                {
+                    v->velGain = velocityGainFor (velocity);
+                    v->envTarget = v->velGain;
+                }
+                pushHeld (note);
+                return;
+            }
+        }
+        const float coeff = fromNote >= 0.0f
+            ? portamentoCoeffFor (velocity, note, fromNote) : 0.0f;
+        releaseAllVoices();
+        heldCount = 0;
+        startVoice (note, velocity);
+        pushHeld (note);
+        if (coeff > 0.0f)
+            if (auto* v = findHeldVoice (note))
+            {
+                v->noteFloat = fromNote;
+                v->targetNote = (float) note;
+                v->portaCoeff = coeff;
+                v->velGain = keepGain;
+                v->envTarget = keepGain;
+                v->velBright = keepBright;
+            }
     }
     void releaseAllVoices()
     {
@@ -1813,10 +2057,12 @@ private:
             {
                 SungSyllable syl;
                 syl.vowel = selectedVowel.load();
-                articulateSyllable (pending.note, pending.velocity, syl);
+                articulateSyllable (pending.note, pending.velocity, syl,
+                                    pending.porta);
             }
             else
-                articulateSyllable (pending.note, pending.velocity, pending.syllable);
+                articulateSyllable (pending.note, pending.velocity,
+                                    pending.syllable, pending.porta);
             for (int i = 0; i < chordCount; ++i)
             {
                 startVoice (chordNotes[(size_t) i], chordVels[(size_t) i]);
@@ -1845,7 +2091,9 @@ private:
         releaseAllVoices();
     }
 
-    void articulateSyllable (int note, float velocity, const SungSyllable& syl)
+    void articulateSyllable (int note, float velocity,
+                             const SungSyllable& syl,
+                             PortaInfo porta)
     {
         lastSyllableArticulationSample = sampleCount;
         // Unconditional (v1.7.1): see noteOn() -- guarding on
@@ -1871,13 +2119,33 @@ private:
         articulateOnset();
         startVoice (note, velocity);
         pushHeld (note);
+        if (porta.valid)
+        {
+            // Start the new syllable's voice at the previous
+            // pitch and slide to the new one; every ensemble
+            // sub-voice shares noteFloat, so they slide
+            // together. The old voice still releases over
+            // ~90 ms underneath (consonant / coda cues stay).
+            if (auto* v = findHeldVoice (note))
+            {
+                v->noteFloat = porta.fromNote;
+                v->targetNote = (float) note;
+                v->portaCoeff = porta.coeff;
+                v->velGain = porta.velGain;
+                v->envTarget = porta.velGain;
+                v->velBright = porta.velBright;
+            }
+            lastPortamentoTimeMs = porta.timeMs;
+        }
     }
     void queuePendingArticulation (int note, float velocity,
-                                   const SungSyllable& syl, bool melisma)
+                                   const SungSyllable& syl, bool melisma,
+                                   PortaInfo porta)
     {
         if (pendingArticulation.valid)
         {
-            // Only one queued syllable; further notes join it.
+            // Only one queued syllable; further notes join it
+            // as a chord (no portamento for chord joins).
             joinNote (note, velocity);
             return;
         }
@@ -1887,6 +2155,7 @@ private:
         pendingArticulation.note = note;
         pendingArticulation.velocity = velocity;
         pendingArticulation.syllable = syl;
+        pendingArticulation.porta = porta;
         compressCodaForPending();
     }
     // The next syllable's onset must not wait for a full coda
@@ -2253,6 +2522,7 @@ private:
     std::array<Cons, 3> lastCodaCons {};
     int lastCodaCount = 0;
     float lastOnsetDurationSec = 0.0f;
+    float lastPortamentoTimeMs = 0.0f;
     float lastCodaDurationSec = 0.0f;
     int diphthongTimerSamples = 0;
     bool diphthongGlideStarted = false;
@@ -2271,6 +2541,7 @@ private:
         int note = -1;
         float velocity = 0.9f;
         SungSyllable syllable;
+        PortaInfo porta;
     };
     PendingArticulation pendingArticulation;
     std::array<int, 15> pendingChordNotes {};

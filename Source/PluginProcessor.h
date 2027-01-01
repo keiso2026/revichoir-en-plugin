@@ -182,6 +182,10 @@ public:
     float getDebugLastCodaDurationSec() const { return dsp.getLastCodaDurationSec(); }
     float getDebugFormantFreq (int i) const { return dsp.getFormantFreq (i); }
     float getDebugFormantTarget (int i) const { return dsp.getFormantTarget (i); }
+    float getDebugHeldVoiceNoteFloat() const
+    { return dsp.getHeldVoiceNoteFloat(); }
+    float getDebugLastPortamentoTimeMs() const
+    { return dsp.getLastPortamentoTimeMs(); }
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     static const juce::StringArray& factoryPresetNames();
@@ -205,6 +209,9 @@ public:
     static constexpr const char* velSensParameterID = "velSens";
     static constexpr const char* outputParameterID = "output";
     static constexpr const char* presetParameterID = "preset";
+    // Appended in v1.8.0 (existing IDs / order unchanged).
+    static constexpr const char* portamentoParameterID = "portamento";
+    static constexpr const char* monoParameterID = "mono";
 
 private:
     void handleAsyncUpdate() override { applyPendingProgramChange(); }
@@ -295,6 +302,7 @@ private:
     // Released so its later physical note-off is a no-op.
     enum class HeldKind { Sounding, Silent, Released };
     int heldLyricNotes[32] = {};
+    float heldLyricVels[32] = {}; // for mono note-off return
     HeldKind heldLyricKinds[32] = {};
     int heldLyricCount = 0;
     std::int64_t sampleCounter = 0;
@@ -327,7 +335,7 @@ private:
     // per block and per MIDI event, and CC handling per CC event;
     // APVTS string lookups there are wasted audio-thread work.
     // Order matches snapIDs in the .cpp, then Output.
-    std::array<std::atomic<float>*, 18> rawParams {};
+    std::array<std::atomic<float>*, 20> rawParams {};
     // CC number -> parameter (nullptr = unassigned). Filled in
     // the constructor; see the CC table in SPEC 3.1 / README.
     std::array<juce::RangedAudioParameter*, 128> ccParams {};
