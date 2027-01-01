@@ -95,7 +95,7 @@ jobs:
           # Bundle the example MIDI files with the plugin
           # (v1.0.0 artifact shipped without them).
           mkdir -p dist/examples
-          cp examples/*.mid dist/examples/
+          cp examples/*.mid examples/*.txt dist/examples/
           ls -la dist dist/examples
           ditto -c -k --keepParent dist ReviChoirEN-macOS-v${{ steps.version.outputs.version }}.zip
 
