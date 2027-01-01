@@ -1231,6 +1231,8 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
     sung.coda = syl.coda;
     sung.codaCount = syl.codaCount;
     sung.glide = syl.glide;
+    sung.shortVowel = syl.shortVowel;
+    velocity *= syl.gain; // CMUdict stress (v1.7.0)
     dsp.noteOnSyllable (note, velocity, sung);
     lyricLineIndex.store (lineIndex);
     lyricSyllableIndex.store (syllableIndex + 1);

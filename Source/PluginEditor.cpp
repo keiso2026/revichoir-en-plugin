@@ -187,7 +187,7 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     unknownLabel.setColour (juce::Label::textColourId,
                             juce::Colour (0xffe08a8a));
     addAndMakeVisible (unknownLabel);
-    hintLabel.setText ("1 line = 1 bar; empty line carries over. Kana: 1 mora = 1 note.",
+    hintLabel.setText ("1 line = 1 bar; empty line carries over. Split: gra-ce.",
                        juce::dontSendNotification);
     hintLabel.setFont (juce::FontOptions (11.5f));
     hintLabel.setColour (juce::Label::textColourId, juce::Colours::grey);

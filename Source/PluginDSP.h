@@ -468,6 +468,11 @@ public:
         std::array<Cons, 3> coda {};
         int codaCount = 0;
         Cons glide = Cons::None;
+        // Hyphen-split coda fragment (v1.6.0): the vowel
+        // (a short schwa under the coda consonants) decays
+        // quickly instead of sustaining, so the fragment
+        // sounds like the word-final consonant itself.
+        bool shortVowel = false;
     };
     void noteOnSyllable (int note, float velocity, const SungSyllable& syl)
     {
@@ -700,6 +705,17 @@ public:
                     || (heldCount > 0
                         && syllableAgeSamples > (int) (0.85 * sampleRate))))
                 triggerPendingCoda();
+            // Hyphen-split coda fragment (v1.6.0): after a
+            // short schwa the voice decays to a low level,
+            // so a long note does not sustain "suh"; the
+            // consonant onset has already sounded.
+            if (shortVowelActive
+                && vowelAgeSamples > (int) (0.10 * sampleRate))
+            {
+                gainTargets.voice = 0.08f;
+                gainTargets.nasal = 0.0f;
+                gainTargets.noiseForm = 0.0f;
+            }
         }
 
         // Gain smoothing (~3 ms, cached coefficient).
@@ -1822,6 +1838,7 @@ private:
         pendingCoda = syl.coda;
         pendingCodaCount = syl.codaCount;
         glidePending = syl.glide;
+        shortVowelActive = syl.shortVowel;
         syllableAgeSamples = 0;
         vowelAgeSamples = 0;
         articulateOnset();
@@ -2201,6 +2218,7 @@ private:
     float codaElapsedSec = 0.0f;
     float codaCompressScale = 1.0f; // <1 when next syllable waits
     int codaAgeSamples = 0;
+    bool shortVowelActive = false; // hyphen-split coda fragment
     bool breathPending = false;
     Cons glideCons = Cons::None;
     std::array<Cons, 3> lastOnsetCons {};
