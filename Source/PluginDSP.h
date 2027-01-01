@@ -402,8 +402,12 @@ public:
         {
             // First note after silence (or after a finished coda):
             // articulate the queued onset for the whole choir.
-            if (heldCount > 0)
-                releaseAllVoices();
+            // Release unconditionally: a voice whose held-list
+            // entry was already removed (queued short note) can
+            // still be sustaining with heldCount == 0, and
+            // skipping the release leaked one voice per such
+            // note (v1.7.1, voices accumulated to the 16 cap).
+            releaseAllVoices();
             heldCount = 0;
             codaActive = false;
             codaExtension = false;
@@ -621,6 +625,18 @@ public:
     {
         int n = 0;
         for (const auto& v : voices) if (v.active) ++n;
+        return n;
+    }
+    float getActiveVoiceEnvSum() const
+    {
+        float sum = 0.0f;
+        for (const auto& v : voices) if (v.active) sum += v.env;
+        return sum;
+    }
+    int getHeldVoiceCount() const
+    {
+        int n = 0;
+        for (const auto& v : voices) if (v.active && v.held) ++n;
         return n;
     }
     int getActiveGrainCount() const
@@ -1332,6 +1348,15 @@ private:
 
     void startVoice (int note, float velocity)
     {
+        // A same-pitch voice still marked held would lose its
+        // held-list entry to pushHeld() below and sustain
+        // forever; release it first (v1.7.1).
+        for (auto& v : voices)
+            if (v.active && v.held && v.note == note)
+            {
+                v.held = false;
+                v.envTarget = 0.0f;
+            }
         // Find a free voice, else steal the quietest / oldest.
         int idx = -1;
         for (int i = 0; i < maxVoices; ++i)
@@ -1823,8 +1848,10 @@ private:
     void articulateSyllable (int note, float velocity, const SungSyllable& syl)
     {
         lastSyllableArticulationSample = sampleCount;
-        if (heldCount > 0)
-            releaseAllVoices();
+        // Unconditional (v1.7.1): see noteOn() -- guarding on
+        // heldCount leaked sustaining voices whose held-list
+        // entry had been removed while queued behind a coda.
+        releaseAllVoices();
         heldCount = 0;
         codaActive = false;
         codaExtension = false;

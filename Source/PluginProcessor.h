@@ -160,6 +160,9 @@ public:
     int getDebugArticulationCount() const { return dsp.getArticulationCount(); }
     int getDebugActiveVoiceCount() const { return dsp.getActiveVoiceCount(); }
     int getDebugActiveGrainCount() const { return dsp.getActiveGrainCount(); }
+    float getDebugActiveVoiceEnvSum() const { return dsp.getActiveVoiceEnvSum(); }
+    int getDebugHeldVoiceCount() const { return dsp.getHeldVoiceCount(); }
+    int getDebugDspHeldCount() const { return dsp.getHeldCount(); }
     std::uint64_t getDebugGrainLaunchCount() const { return dsp.getGrainLaunchCount(); }
     int getDebugOnsetQueueCount() const { return dsp.getOnsetQueueCount(); }
     int getDebugLyricLine() const { return lyricLineIndex.load(); }
