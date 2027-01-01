@@ -195,6 +195,22 @@ done
 
 ## Changelog
 
+### v1.4.1
+
+- Fixed the first note staying silent when playback
+  started with the playhead exactly on a bar head
+  (starting off the bar head sounded), and the same
+  happening at every lyric line's bar head during
+  playback (the line then started on the next note).
+  The first block's
+  reported position can sit a hair before the bar head,
+  or the bar-head note can sit inside a block that starts
+  just before it; both filed the note under the previous
+  bar. A position within 0.1 beat before a bar head now
+  counts as a bar-head start, and a note's bar is judged
+  from its own position (block position plus its offset
+  inside the block, converted at the host tempo).
+
 ### v1.4.0
 
 - Lyrics rule simplified (ご主人様's proposal): one text
