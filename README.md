@@ -32,13 +32,31 @@
   1, 2, 3, …）。「|」の有無にかかわらず行ごとに1ずつ
   増え、空行も1行として数えます。Start barを変えると
   即時追従します
-- 歌詞の保存（v1.2.3）：歌詞欄とStart barの編集はホストへ
-  状態変更として通知され、プロジェクト保存で最後の状態が
-  そのまま復元されます
-- 再生追従（v1.2.2）：再生中、現在歌っている行が表示範囲
-  外に出たら歌詞欄が自動でスクロールして追いかけます
-  （現在行の小節番号はアクセント色で強調）。歌詞欄を
-  編集中はスクロールが止まり、編集を終えると再開します
+- 歌詞の保存（v1.2.3、v1.3.0で真因修正）：歌詞欄と
+  Start bar（とAfter lyrics）の編集はホストへ状態変更と
+  して通知され、プロジェクト保存で最後の状態がそのまま
+  復元されます。v1.2.3までは保存・再読込を繰り返すと
+  古い歌詞が重複して残り、最初の断片に戻る不具合が
+  ありました
+- 再生追従（v1.2.2、v1.3.0で修正）：再生中、現在歌って
+  いる行が表示範囲外に出たら歌詞欄が自動でスクロールして
+  追いかけます（現在行の行番号はアクセント色で強調）。
+  歌詞欄をクリックしただけでは止まらず、実際に文字を
+  変更した直後とIME変換中だけ止まります。手でスクロール
+  して先を見ている間は引き戻さず、次の行で再開します
+- After lyrics（v1.3.0）：歌詞が尽きた後のノートの動作を
+  「After lyrics:」で選べます。Loop（最初の歌詞へ戻る）／
+  Silence（無音）／La la la（毎ノート「ら」、既定）／
+  Do re mi（ドレミファソラシを循環）。歌詞の行数を超えて
+  再生しても現在行表示は最終行で止まります（Loopでも表示は
+  戻らず、発音だけ最初へ戻ります）
+- 歌詞ファイル（v1.3.0）：歌詞欄下のSave／Reload／
+  Open...で歌詞をテキストファイル（UTF-8）として保存・
+  再読み込みできます。テキストエディタで編集してReload
+  する使い方もできます。DAWのソングファイルの場所は
+  プラグインから知る手段がないため、同じフォルダへの
+  自動保存はできず、初回にSaveで場所を選ぶ形です
+  （選んだパスはプロジェクトに覚えます）
 - 音色はプリセット選択中心で、エンジンとノブは「Sound」
   パネルに隠れています（既定は閉）。Outputは右下常時表示
 - 楽器プラグインのためONチェックボックス／バイパス／Mixはありません
@@ -54,14 +72,15 @@ Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.2.2 (bar-number gutter + playback
-follow-scrolling) Mac build succeeded (GitHub Actions
-run #4, artifact ReviChoirEN-macOS). v1.2.3 fixes lyrics
-not being saved with the project (the host was never told
-the non-parameter state had changed) and makes gutter
-numbers count lines without "|" as one bar each; verified
-on Linux locally, waiting for ご主人様's separate GitHub
-upload / Mac build instruction.
+Status: v1.2.3 (lyrics save fix + line-number gutter)
+Mac build succeeded (GitHub Actions run #5, artifact
+ReviChoirEN-macOS). v1.3.0 fixes playback follow stopping
+partway (focus alone no longer pauses it, the current line
+no longer wraps past the end of the lyrics, visibility is
+re-checked every tick) and adds the After lyrics option
+(Loop / Silence / La la la / Do re mi, default La la la);
+verified on Linux locally, waiting for ご主人様's separate
+GitHub upload / Mac build instruction.
 See SPEC.md and PROGRESS.md.
 
 ## MIDI CC
@@ -172,6 +191,38 @@ done
    - Outputの音量感（プリセット切替でOutputが変わらないこと）
 
 ## Changelog
+
+### v1.3.0
+
+- Fix lyrics reverting after reopening a song (the real
+  cause, still present in v1.2.3): restored LyricsState /
+  ABState children were left inside the APVTS tree, so each
+  save duplicated them and restore read the oldest copy.
+  Both sides now strip those children, duplicated states
+  from older versions recover the newest copy, and an
+  editor left open across a state restore no longer
+  overwrites restored lyrics with its stale text.
+- Playback follow no longer stops partway: clicking into
+  the lyrics field (keyboard focus) does not pause it any
+  more - only an actual text edit (2.5 s) or IME composition
+  does. Visibility of the current line is re-checked every
+  timer tick instead of only when the line changes, and a
+  manual scroll holds follow off only until the next line.
+- Lyrics text file buttons (Save / Reload / Open...):
+  save the lyrics as a UTF-8 text file, edit it in a text
+  editor, and Reload it. The plugin cannot know where the
+  DAW song file lives (no such VST3/AU API), so Save asks
+  for a location the first time and remembers the path in
+  the project afterwards.
+- New "After lyrics" option for notes past the end of the
+  lyrics: Loop (wrap to the first lyric, the old
+  behaviour), Silence, La la la (default), or Do re mi
+  (do re mi fa so la shi cycling). Saved with the project
+  as non-parameter state; older projects read as La la la.
+  Extra notes inside a "|" section still melisma until the
+  bar head in every mode. Past the last line, the current
+  line display stays on the last line in every mode, Loop
+  included (only the singing wraps).
 
 ### v1.2.3
 
