@@ -677,6 +677,7 @@ int probeLyrics()
          1, 0.0, 3, 12);
     return 0;
 }
+
 } // namespace
 
 int main (int argc, char* argv[])
@@ -3215,6 +3216,92 @@ int main (int argc, char* argv[])
         }
         check (oldOk, "file: old state without path reads as no path");
         file.deleteFile();
+    }
+
+    // --- Voice accumulation regression (v1.7.1): contiguous
+    // single melody with coda words (note-off = next note-on,
+    // as in a DAW piano roll) leaked one sustaining voice per
+    // queued short note, because articulateSyllable only
+    // released all voices when the held list was non-empty.
+    // Voices piled up to the 16 cap and RMS roughly doubled
+    // over one song (user report + provided MIDI, 2027-01-01).
+    {
+        P p;
+        p.setPlayConfigDetails (2, 2, SR, 512);
+        p.prepareToPlay (SR, 512);
+        juce::String lyrics;
+        for (int i = 0; i < 20; ++i)
+            lyrics += "jingle bells jingle bells\n"
+                      "jingle all the way\n"
+                      "oh what fun it is to ride\n"
+                      "in a one horse o-pen sleigh\n";
+        p.setLyricsText (lyrics);
+        const int scale[] = { 64, 64, 64, 64, 64, 64, 64, 67,
+                              60, 62, 64, 65, 65, 65, 65, 64 };
+        std::vector<Ev> ev;
+        double t = 0.1;
+        for (int i = 0; i < 128; ++i)
+        {
+            const double len = (i % 4 == 3) ? 0.50 : 0.25;
+            ev.push_back (noteOnAt (t, scale[i % 16]));
+            ev.push_back (noteOffAt (t + len, scale[i % 16]));
+            t += len;
+        }
+        const double totalSec = t + 2.5;
+        std::stable_sort (ev.begin(), ev.end(),
+                          [] (const Ev& a, const Ev& b)
+                          { return a.sample < b.sample; });
+        const int total = (int) (totalSec * SR);
+        juce::AudioBuffer<float> buf (2, 512);
+        size_t ei = 0;
+        int maxVoices = 0;
+        double maxEnvSum = 0.0;
+        double firstSq = 0, lastSq = 0;
+        long long firstCnt = 0, lastCnt = 0;
+        for (int pos = 0; pos < total; pos += 512)
+        {
+            const int n = juce::jmin (512, total - pos);
+            buf.clear();
+            juce::MidiBuffer midi;
+            while (ei < ev.size() && ev[ei].sample < pos + n)
+            {
+                midi.addEvent (ev[ei].msg,
+                               juce::jlimit (0, n - 1, ev[ei].sample - pos));
+                ++ei;
+            }
+            p.setTransportOverride ((pos / SR - 0.1) / 0.5, 4, 4, true, 120.0);
+            juce::AudioBuffer<float> view (buf.getArrayOfWritePointers(), 2, n);
+            p.processBlock (view, midi);
+            maxVoices = std::max (maxVoices, p.getDebugActiveVoiceCount());
+            maxEnvSum = std::max (maxEnvSum,
+                                  (double) p.getDebugActiveVoiceEnvSum());
+            const double sec = pos / SR;
+            for (int s = 0; s < n; ++s)
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    const float v = view.getSample (ch, s);
+                    if (sec > 1.0 && sec < 5.0)
+                    { firstSq += (double) v * v; ++firstCnt; }
+                    if (sec > totalSec - 6.5 && sec < totalSec - 2.5)
+                    { lastSq += (double) v * v; ++lastCnt; }
+                }
+        }
+        const double firstRms = firstCnt ? std::sqrt (firstSq / (double) firstCnt) : 0;
+        const double lastRms = lastCnt ? std::sqrt (lastSq / (double) lastCnt) : 0;
+        std::printf ("voice accumulation: maxVoices=%d maxEnvSum=%.2f "
+                     "firstRms=%.3f lastRms=%.3f endVoices=%d endHeld=%d\n",
+                     maxVoices, maxEnvSum, firstRms, lastRms,
+                     p.getDebugActiveVoiceCount(),
+                     p.getDebugHeldVoiceCount());
+        check (maxVoices <= 5,
+               "voices do not accumulate over a long single melody");
+        check (maxEnvSum < 2.5,
+               "voice envelope sum stays bounded (no leaked voices)");
+        check (lastRms < firstRms * 1.6,
+               "RMS does not grow over a long single melody");
+        check (p.getDebugActiveVoiceCount() == 0
+               && p.getDebugHeldVoiceCount() == 0,
+               "all voices released after the last note-off + tail");
     }
 
     std::printf ("%d checks, %d failures\n", checks, failures);
