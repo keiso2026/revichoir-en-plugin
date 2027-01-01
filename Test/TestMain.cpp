@@ -970,7 +970,9 @@ int main (int argc, char* argv[])
                && p.getDebugLyricLine() == 0
                && p.getDebugLyricSyllableIndex() == 1,
                "lyrics: loop fold-back syncs to line head");
-        // Seek forward (>1 beat jump) syncs too.
+        // Seek forward (>1 beat jump) syncs too. Wrapping
+        // past the end is Loop-mode behaviour (v1.3.0).
+        p.setAfterLyricsMode (keisoplug::AfterLyricsMode::Loop);
         noteAtPpq (3.0 + 3.0); // bar 3 -> line 3 wraps to line 1
         check (p.getDebugLastSungWord() == "amazing"
                && p.getDebugLyricLine() == 0,
@@ -1018,6 +1020,7 @@ int main (int argc, char* argv[])
         check (p.getDebugLastSungWord() == "sound"
                && p.getDebugLyricLine() == 2,
                "lyrics: | sections follow successive bars");
+        p.setAfterLyricsMode (keisoplug::AfterLyricsMode::Loop);
         noteAtPpq (9.0); // bar 4: wraps to section 1
         check (p.getDebugLastSungWord() == "amazing"
                && p.getDebugLyricLine() == 0,
@@ -1065,9 +1068,11 @@ int main (int argc, char* argv[])
                "lyrics: default text, 14 sections over 15 bars, no hyphens");
     }
     {
-        // Exhausted stream (no "|"): extra note melisma, then
-        // a >300 ms gap wraps to the first syllable.
+        // Exhausted stream (no "|"), Loop mode: extra note
+        // melisma, then a >300 ms gap wraps to the first
+        // syllable (pre-v1.3.0 behaviour, now opt-in).
         P p; p.prepareToPlay (SR, 512);
+        p.setAfterLyricsMode (keisoplug::AfterLyricsMode::Loop);
         p.setLyricsText ("grace how");
         renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
                            noteOffAt (0.35, 60) }, 0.4);
@@ -1549,10 +1554,10 @@ int main (int argc, char* argv[])
         check (! noMarker.hasBarMarkers
                && lyricCurrentSection (noMarker, true, true, 0.0, 4.0, 1, 0, 0) == 0
                && lyricCurrentSection (noMarker, true, true, 8.0, 4.0, 1, 0, 0) == 2
-               && lyricCurrentSection (noMarker, true, true, 16.0, 4.0, 1, 0, 0) == 0
+               && lyricCurrentSection (noMarker, true, true, 16.0, 4.0, 1, 0, 0) == 3
                && lyricCurrentSection (noMarker, true, true, 4.0, 4.0, 3, 0, 0) == -1
                && lyricCurrentSection (noMarker, true, true, 12.0, 4.0, 3, 0, 0) == 1,
-               "follow: no | transport bar -> line, wraps, start bar");
+               "follow: no | bar -> line, past end stays on last line");
         check (lyricSectionTextLine (noMarker, 2) == 2,
                "follow: no | section is its text line");
         check (lyricFollowScrollDelta (40, 20, 110, false) == 0
@@ -1608,18 +1613,286 @@ int main (int argc, char* argv[])
             check (editor->getLyricsCurrentLine() == 0
                    && editor->getLyricsViewPositionY() == 0,
                    "follow editor: loop to bar 1 scrolls home");
+            // v1.3.0: keyboard focus alone must NOT pause
+            // follow (one click used to stop it for good).
             lyricsEd->grabKeyboardFocus();
-            const bool editing = lyricsEd->hasKeyboardFocus (true);
             playBar (20);
-            check (! editing || editor->getLyricsViewPositionY() == 0,
-                   "follow editor: editing pauses follow scroll");
-            if (editing)
+            check (editor->getLyricsCurrentLine() == 19
+                   && editor->getLyricsViewPositionY() > 0,
+                   "follow editor: focus alone does not pause follow");
+            // Manual scroll holds follow off for this line...
+            auto* led = dynamic_cast<LyricsTextEditor*> (lyricsEd);
+            check (led != nullptr, "follow editor: lyrics editor type");
+            if (led != nullptr)
             {
-                juce::Component::unfocusAllComponents();
+                led->setViewPositionYForTest (0);
                 editor->updateLyricFollow();
+                check (editor->getLyricsViewPositionY() == 0,
+                       "follow editor: manual scroll not fought same line");
+                // ...and the next line change resumes it.
+                playBar (21);
+                check (editor->getLyricsCurrentLine() == 20
+                       && editor->getLyricsViewPositionY() > 0,
+                       "follow editor: next line resumes after manual scroll");
+                // Edit pause: recent edit holds, expiry resumes
+                // (every-tick visibility re-check catches up).
+                playBar (1);
+                const auto now = juce::Time::getMillisecondCounter();
+                led->noteEditActivity (now);
+                p.setTransportOverride (19 * 3.0, 3, 4, true);
+                buf.clear();
+                p.processBlock (buf, midi);
+                editor->updateLyricFollowAt (now + 100);
+                check (editor->getLyricsViewPositionY() == 0,
+                       "follow editor: recent edit pauses follow");
+                editor->updateLyricFollowAt (now + 2600);
                 check (editor->getLyricsViewPositionY() > 0,
-                       "follow editor: focus loss resumes follow");
+                       "follow editor: follow resumes after edit pause");
+                // Insertion stamps activity; IME underlining
+                // marks composition until it clears.
+                const auto beforeInsert = led->getLastEditMs();
+                led->insertTextAtCaret ("");
+                check (led->getLastEditMs() >= beforeInsert
+                       && led->getLastEditMs() > 0,
+                       "follow editor: insertion stamps edit activity");
+                led->setTemporaryUnderlining ({ juce::Range<int> (0, 1) });
+                const bool composing = led->isImeComposing();
+                led->setTemporaryUnderlining ({});
+                check (composing && ! led->isImeComposing(),
+                       "follow editor: IME underlining marks composition");
             }
+            juce::Component::unfocusAllComponents();
+        }
+    }
+
+    // --- After-lyrics modes (v1.3.0) ---
+    {
+        using namespace keisoplug;
+        const auto ra = juce::String::fromUTF8 ("\xe3\x83\xa9");
+        const auto do_ = juce::String::fromUTF8 ("\xe3\x83\x89");
+        // Pure helpers: syllable table + edit-pause window +
+        // current-line clamp in every mode (Loop included).
+        const auto laSyl = afterLyricsSyllable (AfterLyricsMode::LaLaLa, 5);
+        const auto shiSyl = afterLyricsSyllable (AfterLyricsMode::DoReMi, 6);
+        const auto doAgain = afterLyricsSyllable (AfterLyricsMode::DoReMi, 7);
+        check (laSyl.word == ra && laSyl.onset[0] == Cons::R
+               && laSyl.vowel == lyricvowel::AH
+               && shiSyl.onset[0] == Cons::SH
+               && doAgain.word == do_,
+               "after: la syllable, do-re-mi cycle wraps after shi");
+        check (! lyricFollowEditing (10000, 0, false)
+               && lyricFollowEditing (10000, 10000, false)
+               && lyricFollowEditing (12499, 10000, false)
+               && ! lyricFollowEditing (12500, 10000, false)
+               && lyricFollowEditing (99999, 10000, true),
+               "follow: edit pause 2.5 s window, IME composing holds");
+        const auto def = parseLyrics (defaultLyricsText());
+        bool clampAll = true;
+        for (auto mode : { AfterLyricsMode::Loop, AfterLyricsMode::Silence,
+                           AfterLyricsMode::LaLaLa, AfterLyricsMode::DoReMi })
+            clampAll = clampAll
+                && lyricCurrentSection (def, true, true, 60.0, 3.0, 1, 0, 0,
+                                        mode) == 13;
+        check (clampAll,
+               "follow: past last section stays on last line, all modes");
+
+        auto singOne = [] (P& p, int note = 60)
+        {
+            renderEvents (p, { noteOnAt (0.0, note, 0.9f),
+                               noteOffAt (0.35, note) }, 0.4);
+        };
+        // Default mode is La la la; no "|" stream exhausted.
+        {
+            P p; p.prepareToPlay (SR, 512);
+            check (p.getAfterLyricsMode() == AfterLyricsMode::LaLaLa,
+                   "after: default mode is La la la");
+            p.setLyricsText ("grace how");
+            singOne (p); singOne (p);
+            singOne (p);
+            check (p.getDebugLastSungWord() == ra
+                   && p.getCurrentLyricDisplay().contains ("After lyrics"),
+                   "after: no | exhausted sings ra (default)");
+            singOne (p);
+            check (p.getDebugLastSungWord() == ra
+                   && p.getDebugSungSyllableCount() == 4,
+                   "after: ra repeats every note, no wrap to grace");
+        }
+        // Do re mi cycle + chord counts once.
+        {
+            P p; p.prepareToPlay (SR, 512);
+            p.setAfterLyricsMode (AfterLyricsMode::DoReMi);
+            p.setLyricsText ("grace how");
+            singOne (p); singOne (p);
+            const char* expected[] = {
+                "\xe3\x83\x89", "\xe3\x83\xac", "\xe3\x83\x9f",
+                "\xe3\x83\x95\xe3\x82\xa1", "\xe3\x82\xbd",
+                "\xe3\x83\xa9", "\xe3\x82\xb7", "\xe3\x83\x89" };
+            bool seqOk = true;
+            for (auto* e : expected)
+            {
+                singOne (p);
+                if (p.getDebugLastSungWord() != juce::String::fromUTF8 (e))
+                    seqOk = false;
+            }
+            check (seqOk, "after: do re mi fa so la shi do cycle");
+            P p2; p2.prepareToPlay (SR, 512);
+            p2.setAfterLyricsMode (AfterLyricsMode::DoReMi);
+            p2.setLyricsText ("grace");
+            singOne (p2);
+            renderEvents (p2, { noteOnAt (0.0, 60, 0.9f),
+                                noteOnAt (0.0, 64, 0.85f),
+                                noteOffAt (0.35, 60),
+                                noteOffAt (0.35, 64) }, 0.4);
+            const bool chordDo = p2.getDebugLastSungWord() == do_;
+            singOne (p2);
+            check (chordDo
+                   && p2.getDebugLastSungWord()
+                          == juce::String::fromUTF8 ("\xe3\x83\xac"),
+                   "after: chord sings same do-re-mi syllable once");
+        }
+        // Silence: held-note bookkeeping, chord silence,
+        // overlapping sounding note released.
+        {
+            P p; p.prepareToPlay (SR, 512);
+            p.setAfterLyricsMode (AfterLyricsMode::Silence);
+            p.setLyricsText ("grace how");
+            singOne (p); singOne (p);
+            auto buf = renderEvents (p, { noteOnAt (0.0, 60, 0.9f) }, 0.8);
+            check (p.getDebugLastSungWord() == "(silence)"
+                   && p.getDebugHeldLyricCount() == 1
+                   && statsOf (buf, 0.35, 0.75).rms < 0.01,
+                   "after: silence note held but does not sound");
+            renderEvents (p, { noteOffAt (0.0, 60) }, 0.2);
+            check (p.getDebugHeldLyricCount() == 0,
+                   "after: silence note-off clears held note");
+            auto chordBuf = renderEvents (p,
+                { noteOnAt (0.0, 60, 0.9f), noteOnAt (0.01, 64, 0.85f),
+                  noteOnAt (0.02, 67, 0.85f) }, 0.8);
+            check (p.getDebugHeldLyricCount() == 3
+                   && statsOf (chordBuf, 0.35, 0.75).rms < 0.01,
+                   "after: silence chord joins stay silent");
+            renderEvents (p, { noteOffAt (0.0, 60), noteOffAt (0.0, 64),
+                               noteOffAt (0.0, 67) }, 0.2);
+            check (p.getDebugHeldLyricCount() == 0,
+                   "after: silence chord note-offs clear all");
+            // Sounding lyric note overlapped by a silence note.
+            P p2; p2.prepareToPlay (SR, 512);
+            p2.setAfterLyricsMode (AfterLyricsMode::Silence);
+            p2.setLyricsText ("grace");
+            renderEvents (p2, { noteOnAt (0.0, 60, 0.9f) }, 0.5);
+            auto overBuf = renderEvents (p2,
+                { noteOnAt (0.0, 62, 0.9f) }, 1.0);
+            check (statsOf (overBuf, 0.6, 0.95).rms < 0.01,
+                   "after: silence note releases sounding lyric note");
+            renderEvents (p2, { noteOffAt (0.0, 60),
+                                noteOffAt (0.0, 62) }, 0.2);
+            check (p2.getDebugHeldLyricCount() == 0,
+                   "after: released + silent note-offs are no-ops");
+            // Same pitch: sounding lyric note retriggered by
+            // a silence note must not leave a stuck voice.
+            P p3; p3.prepareToPlay (SR, 512);
+            p3.setAfterLyricsMode (AfterLyricsMode::Silence);
+            p3.setLyricsText ("grace");
+            renderEvents (p3, { noteOnAt (0.0, 60, 0.9f) }, 0.5);
+            auto sameBuf = renderEvents (p3,
+                { noteOnAt (0.0, 60, 0.9f) }, 1.0);
+            check (statsOf (sameBuf, 0.6, 0.95).rms < 0.01,
+                   "after: same-pitch silence retrigger releases voice");
+            renderEvents (p3, { noteOffAt (0.0, 60) }, 0.2);
+            check (p3.getDebugHeldLyricCount() == 0,
+                   "after: same-pitch silence note-off clears held");
+        }
+        // "|" + transport: section melisma kept, past the
+        // last section switches to after mode and stays;
+        // seek back inside re-enters the lyrics.
+        {
+            P p; p.prepareToPlay (SR, 512); // La la la default
+            p.setLyricsText ("grace | how");
+            auto noteAtPpq = [&] (double ppq)
+            {
+                p.setTransportOverride (ppq, 3, 4, true);
+                renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
+                                   noteOffAt (0.4, 60) }, 0.45);
+            };
+            noteAtPpq (0.0); // grace
+            const int sung1 = p.getDebugSungSyllableCount();
+            noteAtPpq (1.0); // extra in section: melisma
+            check (p.getDebugSungSyllableCount() == sung1
+                   && p.getDebugLastSungWord() == "grace",
+                   "after: | section extra note still melisma (La mode)");
+            noteAtPpq (3.0); // how
+            noteAtPpq (4.0); // extra in last section: melisma
+            check (p.getDebugLastSungWord() == "how",
+                   "after: last | section extra note melisma till bar head");
+            noteAtPpq (6.0); // bar 3, past the end
+            check (p.getDebugLastSungWord() == ra
+                   && p.getDebugBeyondLyrics()
+                   && p.getDebugLyricLine() == 1,
+                   "after: past last | section sings ra, line stays last");
+            noteAtPpq (7.0); // same bar, still after
+            noteAtPpq (9.0); // bar 4, still after
+            check (p.getDebugLastSungWord() == ra,
+                   "after: beyond-lyrics state persists across bars");
+            noteAtPpq (0.0); // loop fold-back into the lyrics
+            check (p.getDebugLastSungWord() == "grace"
+                   && ! p.getDebugBeyondLyrics(),
+                   "after: seek back inside re-enters lyrics");
+            // Mode switch while beyond: Loop wraps next note.
+            noteAtPpq (6.0);
+            p.setAfterLyricsMode (AfterLyricsMode::Loop);
+            noteAtPpq (7.0);
+            check (p.getDebugLastSungWord() == "grace",
+                   "after: switching to Loop while beyond wraps");
+        }
+        // Sync starting past the end ("|" and no "|"), and
+        // no-transport "|" stream, gap-skip past the end,
+        // empty lyrics.
+        {
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText ("grace | how");
+            p.setTransportOverride (12.0, 3, 4, true); // bar 5
+            singOne (p);
+            check (p.getDebugLastSungWord() == ra,
+                   "after: playback start past last | section sings ra");
+            P p2; p2.prepareToPlay (SR, 512);
+            p2.setLyricsText ("grace\nhow");
+            p2.setTransportOverride (16.0, 4, 4, true); // bar 5, 2 lines
+            singOne (p2);
+            check (p2.getDebugLastSungWord() == ra,
+                   "after: playback start past last line sings ra");
+            P p3; p3.prepareToPlay (SR, 512);
+            p3.setLyricsText ("grace | how");
+            singOne (p3); singOne (p3); singOne (p3);
+            check (p3.getDebugLastSungWord() == ra,
+                   "after: no transport | stream exhausted sings ra");
+            P p4; p4.prepareToPlay (SR, 512);
+            p4.setLyricsText ("amazing");
+            renderEvents (p4, { noteOnAt (0.0, 60, 0.9f),
+                                noteOffAt (0.3, 60) }, 0.85); // gap >300
+            singOne (p4);
+            check (p4.getDebugLastSungWord() == ra,
+                   "after: gap-skip past the end sings ra, no wrap");
+            P p5; p5.prepareToPlay (SR, 512);
+            p5.setLyricsText ("");
+            singOne (p5);
+            check (p5.getDebugLastSungWord() == ra,
+                   "after: empty lyrics sings ra in La mode");
+            P p6; p6.prepareToPlay (SR, 512);
+            p6.setAfterLyricsMode (AfterLyricsMode::Silence);
+            p6.setLyricsText ("");
+            auto emptyBuf = renderEvents (p6,
+                { noteOnAt (0.0, 60, 0.9f),
+                  noteOffAt (0.5, 60) }, 0.8);
+            check (statsOf (emptyBuf, 0.1, 0.7).rms < 0.01,
+                   "after: empty lyrics silent in Silence mode");
+            // Mode change does not reset lyric position.
+            P p7; p7.prepareToPlay (SR, 512);
+            p7.setLyricsText ("grace how");
+            singOne (p7);
+            p7.setAfterLyricsMode (AfterLyricsMode::DoReMi);
+            singOne (p7);
+            check (p7.getDebugLastSungWord() == "how",
+                   "after: mode change keeps lyric position");
         }
     }
 
@@ -1648,17 +1921,17 @@ int main (int argc, char* argv[])
         check (editor != nullptr, "editor created");
         if (editor != nullptr)
         {
-            check (editor->getWidth() == 940 && editor->getHeight() == 380,
-                   "editor size 940x380 (sound panel closed)");
+            check (editor->getWidth() == 940 && editor->getHeight() == 404,
+                   "editor size 940x404 (sound panel closed)");
             check (editor->getLyricsBounds().getWidth() == 908
                    && editor->getLyricsBounds().getHeight() == 110,
                    "lyrics editor 908x110");
             editor->setSoundPanelOpen (true);
-            check (editor->isSoundPanelOpen() && editor->getHeight() == 608,
-                   "sound panel opens to 940x608");
+            check (editor->isSoundPanelOpen() && editor->getHeight() == 632,
+                   "sound panel opens to 940x632");
             editor->setSoundPanelOpen (false);
-            check (! editor->isSoundPanelOpen() && editor->getHeight() == 380,
-                   "sound panel closes back to 940x380");
+            check (! editor->isSoundPanelOpen() && editor->getHeight() == 404,
+                   "sound panel closes back to 940x404");
             int presenterCalls = 0;
             std::function<void (int)> menuCallback;
             editor->setPresetMenuPresenter (
@@ -1812,6 +2085,69 @@ int main (int argc, char* argv[])
             check (p4.getLyricsStartBar() == 5
                    && p4.getLyricsText() == typed + "\nextra |",
                    "save: start bar + text restore together");
+            // After-lyrics mode (v1.3.0): choose Do re mi in
+            // the editor combo, host notified, save without
+            // leaving the field, restore exactly. A state
+            // without the entry (pre-v1.3.0) reads as the
+            // default La la la.
+            juce::ComboBox* afterBox = nullptr;
+            for (auto* child : editor->getChildren())
+                if (auto* cb = dynamic_cast<juce::ComboBox*> (child))
+                    if (cb->getNumItems() > 0
+                        && cb->getItemText (0) == "Loop")
+                        afterBox = cb;
+            check (afterBox != nullptr
+                   && editor->getAfterLyricsModeFromUi()
+                          == keisoplug::AfterLyricsMode::LaLaLa,
+                   "save: after-lyrics combo defaults to La la la");
+            if (afterBox != nullptr)
+            {
+                const int beforeMode = listener.nonParamChanges;
+                afterBox->setSelectedId (4, juce::sendNotificationSync);
+                // ComboBox onChange is delivered through the
+                // DAW message loop, which this headless test
+                // cannot pump (modal loops are disabled);
+                // invoke the same editor path onChange calls.
+                // The pre-save flush also covers a save made
+                // before delivery.
+                editor->setAfterLyricsModeFromUi (
+                    editor->getAfterLyricsModeFromUi());
+                check (p.getAfterLyricsMode()
+                           == keisoplug::AfterLyricsMode::DoReMi
+                       && listener.nonParamChanges > beforeMode,
+                       "save: after-lyrics change notifies host");
+                juce::MemoryBlock modeState;
+                p.getStateInformation (modeState);
+                P pMode; pMode.prepareToPlay (SR, 512);
+                pMode.setStateInformation (modeState.getData(),
+                                           (int) modeState.getSize());
+                check (pMode.getAfterLyricsMode()
+                           == keisoplug::AfterLyricsMode::DoReMi
+                       && pMode.getLyricsText() == typed + "\nextra |",
+                       "save: after-lyrics mode restores with text");
+                auto modeXml = P::getXmlFromBinary (
+                    modeState.getData(), (int) modeState.getSize());
+                bool oldOk = false;
+                if (modeXml != nullptr)
+                {
+                    auto tree = juce::ValueTree::fromXml (*modeXml);
+                    auto lyricsTree = tree.getChildWithName ("LyricsState");
+                    lyricsTree.removeProperty ("afterLyrics", nullptr);
+                    std::unique_ptr<juce::XmlElement> oldXml (
+                        tree.createXml());
+                    juce::MemoryBlock oldState;
+                    P::copyXmlToBinary (*oldXml, oldState);
+                    P pOld; pOld.prepareToPlay (SR, 512);
+                    pOld.setAfterLyricsMode (
+                        keisoplug::AfterLyricsMode::Silence);
+                    pOld.setStateInformation (oldState.getData(),
+                                              (int) oldState.getSize());
+                    oldOk = pOld.getAfterLyricsMode()
+                        == keisoplug::AfterLyricsMode::LaLaLa;
+                }
+                check (oldOk,
+                       "save: pre-v1.3.0 state reads after-lyrics default");
+            }
             // Long mixed text, exact round-trip (no newline
             // growth or loss).
             juce::String longText;
@@ -1827,6 +2163,250 @@ int main (int argc, char* argv[])
                    "save: long kana/English text exact round-trip");
         }
         p.removeListener (&listener);
+    }
+
+    // --- Multi-round save/restore (v1.3.0 regression) ---
+    // The real cause of lyrics reverting after reopening a
+    // song: setStateInformation handed the whole tree -
+    // LyricsState/ABState children included - to
+    // apvts.replaceState(), so the next copyState() carried
+    // the restored old children plus fresh ones, and
+    // getChildWithName() read the oldest. Each round below
+    // edits, saves and restores into a fresh instance; any
+    // duplication makes a later round read stale lyrics.
+    {
+        using keisoplug::AfterLyricsMode;
+        struct Round { const char* text; int bar; AfterLyricsMode mode; };
+        const Round rounds[] = {
+            { "grace how", 1, AfterLyricsMode::LaLaLa },
+            { "sweet the\nsound that", 3, AfterLyricsMode::Silence },
+            { "saved a | wretch like |", 5, AfterLyricsMode::DoReMi },
+            { "me I once was", 2, AfterLyricsMode::Loop },
+        };
+        juce::MemoryBlock state;
+        bool roundsOk = true;
+        for (const auto& r : rounds)
+        {
+            P p; p.prepareToPlay (SR, 512);
+            if (state.getSize() > 0)
+                p.setStateInformation (state.getData(),
+                                       (int) state.getSize());
+            p.setLyricsText (r.text);
+            p.setLyricsStartBar (r.bar);
+            p.setAfterLyricsMode (r.mode);
+            state.reset();
+            p.getStateInformation (state);
+            P check; check.prepareToPlay (SR, 512);
+            check.setStateInformation (state.getData(),
+                                       (int) state.getSize());
+            roundsOk = roundsOk
+                && check.getLyricsText() == r.text
+                && check.getLyricsStartBar() == r.bar
+                && check.getAfterLyricsMode() == r.mode;
+            // Exactly one LyricsState / ABState child per save.
+            auto xml = P::getXmlFromBinary (state.getData(),
+                                            (int) state.getSize());
+            int lyricsChildren = 0, abChildren = 0;
+            if (xml != nullptr)
+                for (auto* child : xml->getChildIterator())
+                {
+                    if (child->hasTagName ("LyricsState")) ++lyricsChildren;
+                    if (child->hasTagName ("ABState")) ++abChildren;
+                }
+            roundsOk = roundsOk && lyricsChildren == 1 && abChildren == 1;
+        }
+        check (roundsOk,
+               "save: multi-round edit/save/restore keeps latest, no dup children");
+        // A state already containing duplicates (saved by an
+        // older version) recovers the newest (last) child.
+        {
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText ("grace how");
+            juce::MemoryBlock dupState;
+            p.getStateInformation (dupState);
+            auto xml = P::getXmlFromBinary (dupState.getData(),
+                                            (int) dupState.getSize());
+            bool dupOk = false;
+            if (xml != nullptr)
+            {
+                auto tree = juce::ValueTree::fromXml (*xml);
+                juce::ValueTree newer ("LyricsState");
+                newer.setProperty ("text", "sweet the", nullptr);
+                newer.setProperty ("startBar", 7, nullptr);
+                newer.setProperty ("afterLyrics",
+                                   (int) AfterLyricsMode::Silence,
+                                   nullptr);
+                tree.addChild (newer, -1, nullptr);
+                juce::ValueTree newerAb ("ABState");
+                newerAb.setProperty ("activeSlot", 1, nullptr);
+                newerAb.setProperty ("slotA", "", nullptr);
+                newerAb.setProperty ("slotB", "", nullptr);
+                tree.addChild (newerAb, -1, nullptr);
+                std::unique_ptr<juce::XmlElement> dupXml (tree.createXml());
+                juce::MemoryBlock dupBlock;
+                P::copyXmlToBinary (*dupXml, dupBlock);
+                P p2; p2.prepareToPlay (SR, 512);
+                p2.setStateInformation (dupBlock.getData(),
+                                        (int) dupBlock.getSize());
+                dupOk = p2.getLyricsText() == "sweet the"
+                    && p2.getActiveABSlot() == 1
+                    && p2.getLyricsStartBar() == 7
+                    && p2.getAfterLyricsMode() == AfterLyricsMode::Silence;
+                // And the next save from there is clean again.
+                juce::MemoryBlock cleanState;
+                p2.getStateInformation (cleanState);
+                P p3; p3.prepareToPlay (SR, 512);
+                p3.setStateInformation (cleanState.getData(),
+                                        (int) cleanState.getSize());
+                dupOk = dupOk && p3.getLyricsText() == "sweet the";
+            }
+            check (dupOk,
+                   "save: duplicated LyricsState recovers newest child");
+        }
+        // Editor open while state is restored: focus loss /
+        // pre-save flush must not resurrect the stale editor
+        // text over the restored lyrics.
+        {
+            P source; source.prepareToPlay (SR, 512);
+            source.setLyricsText ("sweet the\nsound that");
+            source.setLyricsStartBar (4);
+            source.setAfterLyricsMode (AfterLyricsMode::DoReMi);
+            juce::MemoryBlock restored;
+            source.getStateInformation (restored);
+
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText ("grace how");
+            std::unique_ptr<juce::AudioProcessorEditor> editorBase (
+                p.createEditorIfNeeded());
+            auto* editor = dynamic_cast<
+                ReviChoirENAudioProcessorEditor*> (editorBase.get());
+            check (editor != nullptr, "save: editor for restore-overwrite test");
+            if (editor != nullptr)
+            {
+                p.setStateInformation (restored.getData(),
+                                       (int) restored.getSize());
+                editor->flushLyricsToProcessor(); // focus-loss path
+                check (p.getLyricsText() == "sweet the\nsound that"
+                       && p.getLyricsStartBar() == 4
+                       && p.getAfterLyricsMode() == AfterLyricsMode::DoReMi,
+                       "save: flush after restore keeps restored lyrics");
+                juce::MemoryBlock saved;
+                p.getStateInformation (saved); // pre-save flush inside
+                P p2; p2.prepareToPlay (SR, 512);
+                p2.setStateInformation (saved.getData(),
+                                        (int) saved.getSize());
+                check (p2.getLyricsText() == "sweet the\nsound that"
+                       && p2.getLyricsStartBar() == 4
+                       && p2.getAfterLyricsMode() == AfterLyricsMode::DoReMi,
+                       "save: editor-open restore then save round-trips");
+                // Editing after the restore still wins.
+                juce::TextEditor* lyricsEd = nullptr;
+                for (auto* child : editor->getChildren())
+                    if (auto* te = dynamic_cast<juce::TextEditor*> (child))
+                        if (te->getHeight() == 110)
+                            lyricsEd = te;
+                if (lyricsEd != nullptr)
+                {
+                    lyricsEd->setText ("blind but\nnow I see", false);
+                    juce::MemoryBlock edited;
+                    p.getStateInformation (edited);
+                    P p3; p3.prepareToPlay (SR, 512);
+                    p3.setStateInformation (edited.getData(),
+                                            (int) edited.getSize());
+                    check (p3.getLyricsText() == "blind but\nnow I see",
+                           "save: edit after restore is saved");
+                }
+            }
+        }
+    }
+
+    // --- Lyrics text file Save / Reload / Open (v1.3.0) ---
+    {
+        P p; p.prepareToPlay (SR, 512);
+        const auto kana = juce::String::fromUTF8 (
+            "\xe3\x82\xa6\xe3\x82\xb5\xe3\x82\xae\n\n"
+            "\xe3\x82\xaa\xe3\x82\xa4\xe3\x82\xb7 |");
+        p.setLyricsText (kana);
+        std::unique_ptr<juce::AudioProcessorEditor> editorBase (
+            p.createEditorIfNeeded());
+        auto* editor = dynamic_cast<
+            ReviChoirENAudioProcessorEditor*> (editorBase.get());
+        const auto file = juce::File::getSpecialLocation (
+                              juce::File::tempDirectory)
+                              .getChildFile ("revichoir-en-test-lyrics.txt");
+        file.deleteFile();
+        check (editor != nullptr && ! editor->reloadLyricsFromFile(),
+               "file: reload with no path does nothing");
+        bool saveOk = editor != nullptr
+            && editor->saveLyricsToFile (file);
+        check (saveOk
+               && file.loadFileAsString() == kana + "\n"
+               && p.getLyricsFilePath() == file.getFullPathName()
+               && editor->getLyricsFileDisplayText().contains ("Saved:"),
+               "file: save writes kana + blank line, path remembered");
+        // External edit with CRLF + trailing newline, Reload.
+        file.replaceWithText ("grace how |\r\nsweet the |\r\n",
+                              false, false, nullptr);
+        check (editor != nullptr && editor->reloadLyricsFromFile()
+               && p.getLyricsText() == "grace how |\nsweet the |",
+               "file: reload normalises CRLF, drops terminator newline");
+        // Trailing empty line round-trips stably.
+        p.setLyricsText ("grace\n");
+        // Editor still shows the reloaded text; save uses the
+        // editor, so set it through a load first.
+        file.replaceWithText ("grace\n\n", false, false, nullptr);
+        const bool loadTrail = editor != nullptr
+            && editor->loadLyricsFromFile (file);
+        const auto afterLoad = file.loadFileAsString();
+        const bool saveTrail = editor != nullptr
+            && editor->saveLyricsToFile (file);
+        check (loadTrail && p.getLyricsText() == "grace\n"
+               && saveTrail && file.loadFileAsString() == afterLoad,
+               "file: trailing empty line round-trip stable");
+        // Missing file / unwritable target fail visibly and
+        // leave lyrics and path untouched.
+        const auto missing = file.getSiblingFile (
+            "revichoir-en-test-missing.txt");
+        missing.deleteFile();
+        check (editor != nullptr && ! editor->loadLyricsFromFile (missing)
+               && p.getLyricsText() == "grace\n"
+               && editor->getLyricsFileDisplayText()
+                      .contains ("Load failed"),
+               "file: missing file load fails visibly, lyrics kept");
+        const auto dirAsFile = juce::File::getSpecialLocation (
+            juce::File::tempDirectory);
+        check (editor != nullptr && ! editor->saveLyricsToFile (dirAsFile)
+               && editor->getLyricsFileDisplayText()
+                      .contains ("Save failed")
+               && p.getLyricsFilePath() == file.getFullPathName(),
+               "file: unwritable save fails visibly, path kept");
+        // Path survives state save/restore; old state without
+        // the entry reads as no path.
+        juce::MemoryBlock state;
+        p.getStateInformation (state);
+        P p2; p2.prepareToPlay (SR, 512);
+        p2.setStateInformation (state.getData(), (int) state.getSize());
+        check (p2.getLyricsFilePath() == file.getFullPathName(),
+               "file: path state save/restore round-trip");
+        auto xml = P::getXmlFromBinary (state.getData(),
+                                        (int) state.getSize());
+        bool oldOk = false;
+        if (xml != nullptr)
+        {
+            auto tree = juce::ValueTree::fromXml (*xml);
+            tree.getChildWithName ("LyricsState")
+                .removeProperty ("lyricsFile", nullptr);
+            std::unique_ptr<juce::XmlElement> oldXml (tree.createXml());
+            juce::MemoryBlock oldState;
+            P::copyXmlToBinary (*oldXml, oldState);
+            P p3; p3.prepareToPlay (SR, 512);
+            p3.setLyricsFilePath ("/tmp/somewhere.txt");
+            p3.setStateInformation (oldState.getData(),
+                                    (int) oldState.getSize());
+            oldOk = p3.getLyricsFilePath().isEmpty();
+        }
+        check (oldOk, "file: old state without path reads as no path");
+        file.deleteFile();
     }
 
     std::printf ("%d checks, %d failures\n", checks, failures);
