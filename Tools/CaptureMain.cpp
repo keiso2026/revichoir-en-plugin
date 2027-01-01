@@ -15,11 +15,8 @@ int main (int argc, char* argv[])
     std::unique_ptr<juce::AudioProcessorEditor> editor (processor.createEditor());
     if (editor == nullptr) { std::fprintf (stderr, "no editor\n"); return 1; }
     editor->setVisible (true);
-    // Optional second argument "sound": capture with the Sound
-    // panel open (both states need a visual check).
-    if (argc > 2 && juce::String (argv[2]) == "sound")
-        if (auto* ed = dynamic_cast<ReviChoirENAudioProcessorEditor*> (editor.get()))
-            ed->setSoundPanelOpen (true);
+    // v1.5.0: knobs are always visible (no Sound panel), so
+    // the plain capture already shows the full layout.
     // Optional second argument "kana": capture with a kana
     // lyrics example (v1.2.0 kana input check).
     if (argc > 2 && juce::String (argv[2]) == "kana")
