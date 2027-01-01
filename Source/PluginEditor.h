@@ -3,14 +3,19 @@
 #include "PluginProcessor.h"
 #include <array>
 
-// ReviChoir EN editor (v1.1.0 lyrics mode): dark panel, pale blue
-// accent. The lyrics text (one line = one bar, 908 x 110) is the
-// main control; sound shaping is preset-first, with the engine
-// buttons and knobs hidden in a closed-by-default Sound panel.
-// Title is the plugin name ONLY (no vendor name, standing rule);
-// version label bottom-right; no ON checkbox (instrument);
-// Output knob bottom-right; A / ">" copy / B buttons (">" is
-// ASCII on purpose: U+2192 showed as "..." in Studio One).
+// ReviChoir EN editor (v1.5.0 left/right layout): dark panel,
+// pale blue accent, 940 x 560. Left half is the lyrics side
+// (preset, lyrics editor about 438 x 288 with the bar-number
+// gutter, Start bar / After lyrics, file buttons, current
+// syllable display); right half always shows the engine
+// buttons and the knobs, grouped in four category frames
+// (VOICE / ARTICULATION / ENSEMBLE / VIBRATO, main knob of
+// each frame larger). The old closed-by-default Sound panel
+// is gone. Title is the plugin name ONLY (no vendor name,
+// standing rule); version label top-right; no ON checkbox
+// (instrument); Output knob bottom-right; A / ">" copy / B
+// buttons (">" is ASCII on purpose: U+2192 showed as "..."
+// in Studio One).
 
 // Preset menu trigger - a plain juce::Button, NOT a ComboBox.
 // Why: re-selecting the currently shown preset must re-apply
@@ -61,8 +66,8 @@ private:
 };
 
 // Lyrics editor with a bar-number gutter (v1.2.1). The gutter
-// lives INSIDE the editor's 908 px width: a wide left border
-// reserves it, so the window stays 940 and text editing,
+// lives INSIDE the editor's width: a wide left border
+// reserves it, so text editing,
 // selection, copy/paste and IME behave exactly as in a stock
 // TextEditor (the numbers are painted, never part of the
 // text). Each number is Start bar + line index, which with
@@ -252,8 +257,6 @@ public:
     // the headless tests can drive the exact display path.
     void refreshPresetSelectionDisplay();
     juce::String getDisplayedPresetText() const { return presetBox.getDisplayedText(); }
-    void setSoundPanelOpen (bool open);
-    bool isSoundPanelOpen() const { return soundPanelOpen; }
     // Playback follow (v1.2.2, reworked v1.3.0): highlights
     // the current line's gutter number and keeps it
     // visible. Every timer tick re-checks visibility, so a
@@ -360,19 +363,24 @@ private:
     juce::String syncedStartBarText;
     keisoplug::AfterLyricsMode syncedAfterMode =
         keisoplug::defaultAfterLyricsMode;
-    juce::TextButton soundToggleButton { "Sound" };
-    bool soundPanelOpen = false;
-    // Engine selection lives inside the Sound panel.
+    // Knob category frames (v1.5.0), painted in paint();
+    // resized() fills the rectangles.
+    struct KnobFrame { juce::Rectangle<int> bounds; const char* title; };
+    std::array<KnobFrame, 4> knobFrames {};
+    // Engine selection, top of the right half.
     std::array<juce::TextButton, 3> engineButtons;
     juce::Label engineCaption;
 
     struct SliderWithLabel { juce::Slider slider; juce::Label label; };
-    // Knob row 1 (tone + consonant/coda), signal-flow order.
+    // VOICE frame.
     SliderWithLabel formantSlider, bandwidthSlider, grainSlider, brightnessSlider;
-    SliderWithLabel breathSlider, consLevelSlider, consTimeSlider, codaLevelSlider;
-    SliderWithLabel diphthongSlider;
-    // Knob row 2 (glide + ensemble + vibrato), Output bottom-right.
-    SliderWithLabel glideSlider, voicesSlider, detuneSlider, widthSlider;
+    SliderWithLabel breathSlider;
+    // ARTICULATION frame.
+    SliderWithLabel consLevelSlider, consTimeSlider, codaLevelSlider;
+    SliderWithLabel diphthongSlider, glideSlider;
+    // ENSEMBLE / VIBRATO frames, Vel Sens unframed, Output
+    // bottom-right.
+    SliderWithLabel voicesSlider, detuneSlider, widthSlider;
     SliderWithLabel vibRateSlider, vibDepthSlider, velSensSlider;
     SliderWithLabel outputSlider;
 

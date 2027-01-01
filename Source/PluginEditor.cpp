@@ -1,18 +1,19 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
-// Layout budget (v1.1.0 lyrics mode, file row v1.3.0).
-// Window 940 wide, padding 16 -> inner 908. Closed height
-// 404: title 30 + gap6 + preset row 28 + gap10 + lyrics
-// caption 18 + lyrics editor 110 (908 wide, about 4 lines)
-// + gap6 + file buttons row 24 + gap6 + current lyric 26
-// + unknown words 18 + gap6 + bottom row 76 (Sound toggle
-// left, Output bottom-right) + padding 32 = 398 <= 404.
-// Open Sound panel adds engine row 52 + two small knob rows
-// (16 label + 68 slider) + gaps = 228 -> height 632.
-// Preset row: label 56+6 + trigger 260; PANIC 76 + A26+4+copy28
-// +4+B26 from the right. Knob rows: 8 columns of 113/114 = 908
-// (Output stays in the bottom row, bottom-right).
+// Layout budget (v1.5.0 left/right layout, user-approved
+// mock layout-mock-leftright2.png). Window 940 x 560,
+// padding 16. Left column x16 w438: title 30, preset row
+// 32, lyrics caption 18, lyrics editor 438 x 288 (about 13
+// lines; one bar holds at most ~16 syllables, so the old
+// 908 width was mostly empty), Start bar / After lyrics
+// row, file buttons row, current lyric + unknown + hint.
+// Right column x470 w454: engine row 32, VOICE and
+// ARTICULATION frames 112 each (main knob large, four
+// small), ENSEMBLE (272 wide) + VIBRATO frames 112, bottom
+// row with Vel Sens small, PANIC, A / ">" (28 px) / B and
+// Output large at the bottom-right. No Sound panel: the
+// knobs are always visible.
 
 namespace
 {
@@ -49,7 +50,7 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     titleLabel.setText (JucePlugin_Name, juce::dontSendNotification);
     titleLabel.setFont (juce::FontOptions (22.0f, juce::Font::bold));
     titleLabel.setColour (juce::Label::textColourId, accentBlue);
-    titleLabel.setJustificationType (juce::Justification::centred);
+    titleLabel.setJustificationType (juce::Justification::centredLeft);
     addAndMakeVisible (titleLabel);
 
     presetLabel.setText ("Preset", juce::dontSendNotification);
@@ -91,8 +92,9 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     addAndMakeVisible (panicButton);
 
     // --- Lyrics (main control; lines carry over bar lines) ---
-    lyricsCaption.setText ("Lyrics (1 line = 1 bar; empty line = carry over; kana OK)",
+    lyricsCaption.setText ("Lyrics (1 line = 1 bar; empty line = carry over)",
                            juce::dontSendNotification);
+    lyricsCaption.setFont (juce::FontOptions (13.0f));
     lyricsCaption.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
     addAndMakeVisible (lyricsCaption);
     lyricsEditor.setMultiLine (true, true);
@@ -189,7 +191,7 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
                        juce::dontSendNotification);
     hintLabel.setFont (juce::FontOptions (11.5f));
     hintLabel.setColour (juce::Label::textColourId, juce::Colours::grey);
-    hintLabel.setJustificationType (juce::Justification::centredRight);
+    hintLabel.setJustificationType (juce::Justification::centredLeft);
     addAndMakeVisible (hintLabel);
 
     // --- Lyrics file buttons (v1.3.0) ---
@@ -262,28 +264,14 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     addAndMakeVisible (lyricsFileLabel);
     refreshLyricsFileLabel();
 
-    // --- Sound panel toggle (closed by default) ---
-    soundToggleButton.setClickingTogglesState (true);
-    soundToggleButton.setColour (juce::TextButton::buttonColourId, buttonColour);
-    soundToggleButton.setColour (juce::TextButton::buttonOnColourId, accentBlue);
-    soundToggleButton.setColour (juce::TextButton::textColourOffId,
-                                 juce::Colours::lightgrey);
-    soundToggleButton.setColour (juce::TextButton::textColourOnId, darkText);
-    soundToggleButton.onClick = [this]
-    {
-        setSoundPanelOpen (soundToggleButton.getToggleState());
-    };
-    addAndMakeVisible (soundToggleButton);
-
-    // --- Engine buttons (inside Sound panel) ---
+    // --- Engine buttons (right half, always visible) ---
     engineCaption.setText ("Engine", juce::dontSendNotification);
     engineCaption.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
-    addChildComponent (engineCaption);
+    addAndMakeVisible (engineCaption);
     const char* engineLabels[3] = { "FOF", "VOSIM", "PAF" };
     for (int i = 0; i < 3; ++i)
     {
         setupSelectButton (engineButtons[(size_t) i], engineLabels[i]);
-        engineButtons[(size_t) i].setVisible (false);
         engineButtons[(size_t) i].onClick = [this, i]
         {
             if (auto* param = audioProcessor.getValueTreeState().getParameter (
@@ -299,7 +287,7 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     refreshEngineButtons();
     refreshLyricDisplay();
 
-    // --- Knobs, signal-flow order (SPEC section 6) ---
+    // --- Knobs, category order (SPEC section 6) ---
     struct KnobDef { SliderWithLabel* item; const char* name; const char* id; };
     const KnobDef knobs[] = {
         { &formantSlider,    "Formant",    ReviChoirENAudioProcessor::formantParameterID },
@@ -328,29 +316,17 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
             apvts, k.id, k.item->slider);
     }
 
-    // Sound-panel knobs start hidden; Output stays visible.
-    for (auto* item : { &formantSlider, &bandwidthSlider, &grainSlider,
-                        &brightnessSlider, &breathSlider, &consLevelSlider,
-                        &consTimeSlider, &codaLevelSlider, &diphthongSlider,
-                        &glideSlider, &voicesSlider, &detuneSlider,
-                        &widthSlider, &vibRateSlider, &vibDepthSlider,
-                        &velSensSlider })
-    {
-        item->slider.setVisible (false);
-        item->label.setVisible (false);
-    }
-
     versionLabel.setText ("v" + juce::String (ProjectInfo::versionString),
                           juce::dontSendNotification);
     versionLabel.setFont (juce::FontOptions (11.0f));
-    versionLabel.setJustificationType (juce::Justification::bottomRight);
+    versionLabel.setJustificationType (juce::Justification::centredRight);
     versionLabel.setColour (juce::Label::textColourId, juce::Colours::grey);
     addAndMakeVisible (versionLabel);
 
     seenPresetDisplayVersion = audioProcessor.getPresetDisplayVersion();
     currentUserPresetName = audioProcessor.getCurrentUserPresetName();
     refreshPresetSelectionDisplay();
-    setSize (940, 404);
+    setSize (940, 560);
     startTimerHz (15);
 }
 
@@ -405,26 +381,6 @@ void ReviChoirENAudioProcessorEditor::refreshLyricDisplay()
         : "Unknown words (sing \"la\"): " + unknown.joinIntoString (", ");
     if (unknownLabel.getText() != text)
         unknownLabel.setText (text, juce::dontSendNotification);
-}
-
-void ReviChoirENAudioProcessorEditor::setSoundPanelOpen (bool open)
-{
-    soundPanelOpen = open;
-    soundToggleButton.setToggleState (open, juce::dontSendNotification);
-    engineCaption.setVisible (open);
-    for (auto& b : engineButtons)
-        b.setVisible (open);
-    for (auto* item : { &formantSlider, &bandwidthSlider, &grainSlider,
-                        &brightnessSlider, &breathSlider, &consLevelSlider,
-                        &consTimeSlider, &codaLevelSlider, &diphthongSlider,
-                        &glideSlider, &voicesSlider, &detuneSlider,
-                        &widthSlider, &vibRateSlider, &vibDepthSlider,
-                        &velSensSlider })
-    {
-        item->slider.setVisible (open);
-        item->label.setVisible (open);
-    }
-    setSize (940, open ? 632 : 404);
 }
 
 void ReviChoirENAudioProcessorEditor::setAfterLyricsModeFromUi (
@@ -938,46 +894,54 @@ void ReviChoirENAudioProcessorEditor::updateABButtons()
 void ReviChoirENAudioProcessorEditor::paint (juce::Graphics& g)
 {
     g.fillAll (panelColour);
+    // Knob category frames (v1.5.0): square outline with the
+    // category name breaking the top-left edge.
+    for (const auto& frame : knobFrames)
+    {
+        if (frame.bounds.isEmpty())
+            continue;
+        g.setColour (juce::Colour (0xff4a586a));
+        g.drawRoundedRectangle (frame.bounds.toFloat().reduced (0.5f),
+                                8.0f, 1.0f);
+        g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+        const int textW = (int) g.getCurrentFont().getStringWidthFloat (
+                              frame.title) + 8;
+        g.setColour (panelColour);
+        g.fillRect (frame.bounds.getX() + 10, frame.bounds.getY() - 7,
+                    textW, 14);
+        g.setColour (juce::Colour (0xffa9bfd6));
+        g.drawText (frame.title,
+                    frame.bounds.getX() + 14, frame.bounds.getY() - 7,
+                    textW, 14, juce::Justification::centredLeft, false);
+    }
 }
 
 void ReviChoirENAudioProcessorEditor::resized()
 {
-    auto area = getLocalBounds().reduced (16); // 908 wide
-    titleLabel.setBounds (area.removeFromTop (30));
-    area.removeFromTop (6);
+    // Left column: lyrics side. Right column: engine + knobs.
+    const int leftX = 16, leftW = 438;
+    const int rightX = 470, rightW = 454;
 
-    auto selectorRow = area.removeFromTop (28);
-    abButtonB.setBounds (selectorRow.removeFromRight (26));
-    selectorRow.removeFromRight (4);
-    abCopyButton.setBounds (selectorRow.removeFromRight (28));
-    selectorRow.removeFromRight (4);
-    abButtonA.setBounds (selectorRow.removeFromRight (26));
-    selectorRow.removeFromRight (8);
-    panicButton.setBounds (selectorRow.removeFromRight (76));
-    presetLabel.setBounds (selectorRow.removeFromLeft (56));
-    selectorRow.removeFromLeft (6);
-    presetBox.setBounds (selectorRow.removeFromLeft (260));
-    area.removeFromTop (10);
+    titleLabel.setBounds (leftX, 10, leftW, 30);
+    versionLabel.setBounds (getWidth() - 16 - 70, 14, 70, 14);
 
-    // Lyrics caption row: caption left, After lyrics mode
-    // and Start bar right (908 = caption ~472 + After label
-    // 84 + combo 104 + gaps 30 + Start label 64 + field 48,
-    // with slack; checked in the UI capture).
+    // --- Left: preset, lyrics, rows below ---
+    presetLabel.setBounds (leftX, 48, 56, 32);
+    presetBox.setBounds (leftX + 62, 48, leftW - 62, 32);
+    lyricsCaption.setBounds (leftX, 84, leftW, 18);
+    lyricsEditor.setBounds (leftX, 104, leftW, 288);
     {
-        auto row = area.removeFromTop (18);
-        startBarEditor.setBounds (row.removeFromRight (48));
-        row.removeFromRight (6);
-        startBarLabel.setBounds (row.removeFromRight (64));
-        row.removeFromRight (14);
-        afterLyricsBox.setBounds (row.removeFromRight (104));
-        row.removeFromRight (6);
-        afterLyricsLabel.setBounds (row.removeFromRight (84));
-        lyricsCaption.setBounds (row);
+        auto row = juce::Rectangle<int> (leftX, 400, leftW, 26);
+        startBarLabel.setBounds (row.removeFromLeft (64));
+        row.removeFromLeft (4);
+        startBarEditor.setBounds (row.removeFromLeft (44));
+        row.removeFromLeft (16);
+        afterLyricsLabel.setBounds (row.removeFromLeft (84));
+        row.removeFromLeft (4);
+        afterLyricsBox.setBounds (row.removeFromLeft (110));
     }
-    lyricsEditor.setBounds (area.removeFromTop (110)); // 908 x 110
-    area.removeFromTop (6);
     {
-        auto row = area.removeFromTop (24);
+        auto row = juce::Rectangle<int> (leftX, 432, leftW, 24);
         saveLyricsButton.setBounds (row.removeFromLeft (64));
         row.removeFromLeft (6);
         reloadLyricsButton.setBounds (row.removeFromLeft (76));
@@ -986,62 +950,60 @@ void ReviChoirENAudioProcessorEditor::resized()
         row.removeFromLeft (10);
         lyricsFileLabel.setBounds (row);
     }
-    area.removeFromTop (6);
-    currentLyricLabel.setBounds (area.removeFromTop (26));
-    {
-        auto row = area.removeFromTop (18);
-        hintLabel.setBounds (row.removeFromRight (430));
-        unknownLabel.setBounds (row);
-    }
-    area.removeFromTop (6);
+    currentLyricLabel.setBounds (leftX, 464, leftW, 26);
+    unknownLabel.setBounds (leftX, 492, leftW, 18);
+    hintLabel.setBounds (leftX, 512, leftW, 16);
 
-    if (soundPanelOpen)
-    {
-        auto engineRow = area.removeFromTop (52);
-        engineCaption.setBounds (engineRow.removeFromLeft (64));
-        for (int i = 0; i < 3; ++i)
-        {
-            engineButtons[(size_t) i].setBounds (
-                engineRow.removeFromLeft (92).withHeight (36));
-            engineRow.removeFromLeft (6);
-        }
-        area.removeFromTop (4);
-        // Small knob rows: 8 columns (4x114 + 4x113 = 908).
-        auto layoutKnobRow = [] (juce::Rectangle<int> row,
-                                 SliderWithLabel* const* items, int count)
-        {
-            for (int col = 0; col < 8; ++col)
-            {
-                auto cell = row.removeFromLeft (col < 4 ? 114 : 113);
-                if (col < count && items[col] != nullptr)
-                {
-                    items[col]->label.setBounds (cell.removeFromTop (16));
-                    items[col]->slider.setBounds (cell.removeFromTop (68));
-                }
-            }
-        };
-        SliderWithLabel* row1[] = { &formantSlider, &bandwidthSlider,
-                                    &grainSlider, &brightnessSlider,
-                                    &breathSlider, &consLevelSlider,
-                                    &consTimeSlider, &codaLevelSlider };
-        layoutKnobRow (area.removeFromTop (84), row1, 8);
-        area.removeFromTop (4);
-        SliderWithLabel* row2[] = { &diphthongSlider, &glideSlider,
-                                    &voicesSlider, &detuneSlider,
-                                    &widthSlider, &vibRateSlider,
-                                    &vibDepthSlider, &velSensSlider };
-        layoutKnobRow (area.removeFromTop (84), row2, 8);
-        area.removeFromTop (6);
-    }
+    // --- Right: engine row ---
+    engineCaption.setBounds (rightX, 48, 56, 32);
+    for (int i = 0; i < 3; ++i)
+        engineButtons[(size_t) i].setBounds (
+            rightX + 62 + i * 100, 48, 94, 32);
 
-    // Bottom row: Sound toggle left, Output bottom-right.
+    // Knob placement: label on top, rotary below (its value
+    // box is part of the slider bounds). Large knobs get a
+    // 92 x 84 slider, medium 84 x 76, small 76 x 68.
+    auto placeKnob = [] (SliderWithLabel& item, int centreX, int top,
+                         int sliderW, int sliderH)
     {
-        auto row = area.removeFromTop (76);
-        soundToggleButton.setBounds (row.removeFromLeft (110).withHeight (32));
-        auto outputCell = row.removeFromRight (100);
-        outputSlider.label.setBounds (outputCell.removeFromTop (16));
-        outputSlider.slider.setBounds (outputCell.removeFromTop (60));
-    }
+        item.label.setBounds (centreX - 48, top, 96, 16);
+        item.slider.setBounds (centreX - sliderW / 2, top + 16,
+                               sliderW, sliderH);
+    };
+    auto frameRow = [&] (int frameIndex, const char* title,
+                         int x, int y, int w,
+                         SliderWithLabel& mainKnob,
+                         SliderWithLabel* const* small, int numSmall)
+    {
+        knobFrames[(size_t) frameIndex] = { { x, y, w, 112 }, title };
+        placeKnob (mainKnob, x + 58, y + 10, 92, 84);
+        for (int i = 0; i < numSmall; ++i)
+            placeKnob (*small[i], x + 150 + i * 82, y + 18, 76, 68);
+    };
 
-    versionLabel.setBounds (getWidth() - 8 - 70, getHeight() - 16, 70, 14);
+    SliderWithLabel* voiceSmall[] = { &bandwidthSlider, &grainSlider,
+                                      &brightnessSlider, &breathSlider };
+    frameRow (0, "VOICE", rightX, 92, rightW, formantSlider, voiceSmall, 4);
+    SliderWithLabel* artSmall[] = { &consTimeSlider, &codaLevelSlider,
+                                    &diphthongSlider, &glideSlider };
+    frameRow (1, "ARTICULATION", rightX, 216, rightW,
+              consLevelSlider, artSmall, 4);
+
+    // ENSEMBLE (272 wide) + VIBRATO side by side.
+    knobFrames[2] = { { rightX, 340, 272, 112 }, "ENSEMBLE" };
+    placeKnob (voicesSlider, rightX + 56, 352, 84, 76);
+    placeKnob (detuneSlider, rightX + 148, 358, 76, 68);
+    placeKnob (widthSlider, rightX + 224, 358, 76, 68);
+    knobFrames[3] = { { rightX + 284, 340, rightW - 284, 112 }, "VIBRATO" };
+    placeKnob (vibRateSlider, rightX + 284 + 46, 358, 76, 68);
+    placeKnob (vibDepthSlider, rightX + 284 + 126, 358, 76, 68);
+
+    // Bottom row: Vel Sens small, PANIC, A / ">" / B, Output
+    // large at the bottom-right.
+    placeKnob (velSensSlider, rightX + 44, 462, 76, 68);
+    panicButton.setBounds (rightX + 104, 486, 76, 32);
+    abButtonA.setBounds (rightX + 192, 486, 26, 32);
+    abCopyButton.setBounds (rightX + 222, 486, 28, 32);
+    abButtonB.setBounds (rightX + 254, 486, 26, 32);
+    placeKnob (outputSlider, rightX + rightW - 52, 456, 92, 84);
 }
