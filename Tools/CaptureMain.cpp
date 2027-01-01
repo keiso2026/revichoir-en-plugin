@@ -26,26 +26,26 @@ int main (int argc, char* argv[])
     {
         processor.setLyricsText (juce::String::fromUTF8 (
             "\xe3\x81\x82\xe3\x82\x81\xe3\x81\x84\xe3\x81\x98\xe3\x82\x93"
-            "\xe3\x81\x90 ||\n"
+            "\xe3\x81\x90\n\n"
             "\xe3\x81\x90\xe3\x82\x8c\xe3\x81\x84\xe3\x81\x99 "
-            "\xe3\x81\xaf\xe3\x81\x86 |\n"
+            "\xe3\x81\xaf\xe3\x81\x86\n"
             "\xe3\x81\x99\xe3\x81\x84\xe3\x83\xbc\xe3\x81\xa8 "
-            "\xe3\x81\x96 |\n"
+            "\xe3\x81\x96\n"
             "\xe3\x82\xb5\xe3\x82\xa6\xe3\x83\xb3\xe3\x83\x89 "
-            "\xe3\x81\x96\xe3\x81\xa3\xe3\x81\xa8 |"));
+            "\xe3\x81\x96\xe3\x81\xa3\xe3\x81\xa8"));
         // Recreate the editor so it picks up the kana text.
         editor.reset (processor.createEditor());
         editor->setVisible (true);
     }
     // Optional second argument "scroll": long lyrics scrolled
-    // to the end, to check the bar-number gutter (v1.2.1)
+    // to the end, to check the line-number gutter
     // tracks scrolling.
     if (argc > 2 && juce::String (argv[2]) == "scroll")
     {
         juce::String text;
         for (int i = 0; i < 24; ++i)
-            text += "grace how |\n";
-        text += "see |";
+            text += "grace how\n";
+        text += "see";
         processor.setLyricsText (text);
         editor.reset (processor.createEditor());
         editor->setVisible (true);
@@ -62,8 +62,8 @@ int main (int argc, char* argv[])
     {
         juce::String text;
         for (int i = 0; i < 24; ++i)
-            text += "grace how |\n";
-        text += "see |";
+            text += "grace how\n";
+        text += "see";
         processor.setLyricsText (text);
         editor.reset (processor.createEditor());
         editor->setVisible (true);
