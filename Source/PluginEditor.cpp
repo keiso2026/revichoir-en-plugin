@@ -1,15 +1,15 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
-// Layout budget (v1.1.0 lyrics mode). Window 940 wide, padding
-// 16 -> inner 908. Closed height 380:
-//  title 30 + gap6 + preset row 28 + gap10 + lyrics caption 18
-//  + lyrics editor 110 (908 wide, about 4 lines) + gap8
-//  + current lyric 26 + unknown words 18 + gap6
-//  + bottom row 76 (Sound toggle left, Output bottom-right)
-//  + padding 32 = 368 <= 380.
+// Layout budget (v1.1.0 lyrics mode, file row v1.3.0).
+// Window 940 wide, padding 16 -> inner 908. Closed height
+// 404: title 30 + gap6 + preset row 28 + gap10 + lyrics
+// caption 18 + lyrics editor 110 (908 wide, about 4 lines)
+// + gap6 + file buttons row 24 + gap6 + current lyric 26
+// + unknown words 18 + gap6 + bottom row 76 (Sound toggle
+// left, Output bottom-right) + padding 32 = 398 <= 404.
 // Open Sound panel adds engine row 52 + two small knob rows
-// (16 label + 68 slider) + gaps = 228 -> height 608.
+// (16 label + 68 slider) + gaps = 228 -> height 632.
 // Preset row: label 56+6 + trigger 260; PANIC 76 + A26+4+copy28
 // +4+B26 from the right. Knob rows: 8 columns of 113/114 = 908
 // (Output stays in the bottom row, bottom-right).
@@ -91,7 +91,7 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     addAndMakeVisible (panicButton);
 
     // --- Lyrics (main control; lines carry over bar lines) ---
-    lyricsCaption.setText ("Lyrics (| = optional reset, carry over; kana OK; left numbers = line)",
+    lyricsCaption.setText ("Lyrics (| = optional reset; kana OK; left = line)",
                            juce::dontSendNotification);
     lyricsCaption.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
     addAndMakeVisible (lyricsCaption);
@@ -109,9 +109,16 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     lyricsEditor.setStartBar (audioProcessor.getLyricsStartBar());
     lyricsEditor.setText (audioProcessor.getLyricsText(),
                           juce::dontSendNotification);
+    syncedLyricsText = lyricsEditor.getText();
     lyricsEditor.onTextChange = [this]
     {
+        // Actual edit: pause follow briefly (v1.3.0). The
+        // insertion itself also stamps activity, covering
+        // the async delivery of this callback.
+        lyricsEditor.noteEditActivity (
+            juce::Time::getMillisecondCounter());
         audioProcessor.setLyricsText (lyricsEditor.getText());
+        syncedLyricsText = lyricsEditor.getText();
         refreshLyricDisplay();
     };
     lyricsEditor.onFocusLost = [this] { flushLyricsToProcessor(); };
@@ -128,6 +135,7 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
                               juce::Colours::whitesmoke);
     startBarEditor.setText (juce::String (audioProcessor.getLyricsStartBar()),
                             juce::dontSendNotification);
+    syncedStartBarText = startBarEditor.getText();
     startBarEditor.onTextChange = [this]
     {
         const int bar = startBarEditor.getText().getIntValue();
@@ -135,9 +143,38 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
         {
             audioProcessor.setLyricsStartBar (bar);
             lyricsEditor.setStartBar (bar); // gutter follows at once
+            syncedStartBarText = startBarEditor.getText();
         }
     };
     addAndMakeVisible (startBarEditor);
+    // After-lyrics mode (v1.3.0): non-parameter state, so a
+    // plain ComboBox is right here (no preset re-apply
+    // semantics to preserve). Item ids are mode + 1.
+    afterLyricsLabel.setText ("After lyrics:", juce::dontSendNotification);
+    afterLyricsLabel.setColour (juce::Label::textColourId,
+                                juce::Colours::lightgrey);
+    afterLyricsLabel.setJustificationType (
+        juce::Justification::centredRight);
+    addAndMakeVisible (afterLyricsLabel);
+    afterLyricsBox.addItem ("Loop", 1);
+    afterLyricsBox.addItem ("Silence", 2);
+    afterLyricsBox.addItem ("La la la", 3);
+    afterLyricsBox.addItem ("Do re mi", 4);
+    afterLyricsBox.setColour (juce::ComboBox::backgroundColourId,
+                              juce::Colour (0xff232a33));
+    afterLyricsBox.setColour (juce::ComboBox::textColourId,
+                              juce::Colours::whitesmoke);
+    afterLyricsBox.setColour (juce::ComboBox::outlineColourId,
+                              juce::Colour (0xff5c718a));
+    afterLyricsBox.setSelectedId (
+        (int) audioProcessor.getAfterLyricsMode() + 1,
+        juce::dontSendNotification);
+    syncedAfterMode = audioProcessor.getAfterLyricsMode();
+    afterLyricsBox.onChange = [this]
+    {
+        setAfterLyricsModeFromUi (getAfterLyricsModeFromUi());
+    };
+    addAndMakeVisible (afterLyricsBox);
     currentLyricLabel.setFont (juce::FontOptions (17.0f, juce::Font::bold));
     currentLyricLabel.setColour (juce::Label::textColourId, accentBlue);
     currentLyricLabel.setColour (juce::Label::backgroundColourId,
@@ -148,13 +185,82 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     unknownLabel.setColour (juce::Label::textColourId,
                             juce::Colour (0xffe08a8a));
     addAndMakeVisible (unknownLabel);
-    hintLabel.setText ("View follows playback (paused while editing); "
-                       "kana: 1 mora = 1 note.",
+    hintLabel.setText ("View follows playback; kana: 1 mora = 1 note.",
                        juce::dontSendNotification);
     hintLabel.setFont (juce::FontOptions (11.5f));
     hintLabel.setColour (juce::Label::textColourId, juce::Colours::grey);
     hintLabel.setJustificationType (juce::Justification::centredRight);
     addAndMakeVisible (hintLabel);
+
+    // --- Lyrics file buttons (v1.3.0) ---
+    for (auto* b : { &saveLyricsButton, &reloadLyricsButton,
+                     &openLyricsButton })
+    {
+        b->setColour (juce::TextButton::buttonColourId, buttonColour);
+        b->setColour (juce::TextButton::textColourOffId,
+                      juce::Colours::lightgrey);
+        addAndMakeVisible (*b);
+    }
+    saveLyricsButton.setTooltip (
+        "Save lyrics to a text file (asks where the first time)");
+    reloadLyricsButton.setTooltip (
+        "Re-read the lyrics text file, replacing the lyrics");
+    openLyricsButton.setTooltip (
+        "Open a lyrics text file");
+    saveLyricsButton.onClick = [this]
+    {
+        const auto path = audioProcessor.getLyricsFilePath();
+        if (path.isNotEmpty())
+        {
+            saveLyricsToFile (juce::File (path));
+            return;
+        }
+        lyricsFileChooser = std::make_unique<juce::FileChooser> (
+            "Save lyrics text file",
+            juce::File::getSpecialLocation (
+                juce::File::userDocumentsDirectory)
+                .getChildFile ("lyrics.txt"),
+            "*.txt");
+        juce::Component::SafePointer<
+            ReviChoirENAudioProcessorEditor> safeThis (this);
+        lyricsFileChooser->launchAsync (
+            juce::FileBrowserComponent::saveMode
+                | juce::FileBrowserComponent::canSelectFiles
+                | juce::FileBrowserComponent::warnAboutOverwriting,
+            [safeThis] (const juce::FileChooser& chooser)
+            {
+                if (auto* self = safeThis.getComponent())
+                    if (chooser.getResult() != juce::File())
+                        self->saveLyricsToFile (chooser.getResult());
+            });
+    };
+    reloadLyricsButton.onClick = [this] { reloadLyricsFromFile(); };
+    openLyricsButton.onClick = [this]
+    {
+        const auto path = audioProcessor.getLyricsFilePath();
+        lyricsFileChooser = std::make_unique<juce::FileChooser> (
+            "Open lyrics text file",
+            path.isNotEmpty() ? juce::File (path)
+                              : juce::File::getSpecialLocation (
+                                    juce::File::userDocumentsDirectory),
+            "*.txt");
+        juce::Component::SafePointer<
+            ReviChoirENAudioProcessorEditor> safeThis (this);
+        lyricsFileChooser->launchAsync (
+            juce::FileBrowserComponent::openMode
+                | juce::FileBrowserComponent::canSelectFiles,
+            [safeThis] (const juce::FileChooser& chooser)
+            {
+                if (auto* self = safeThis.getComponent())
+                    if (chooser.getResult() != juce::File())
+                        self->loadLyricsFromFile (chooser.getResult());
+            });
+    };
+    lyricsFileLabel.setFont (juce::FontOptions (11.5f));
+    lyricsFileLabel.setColour (juce::Label::textColourId,
+                               juce::Colours::grey);
+    addAndMakeVisible (lyricsFileLabel);
+    refreshLyricsFileLabel();
 
     // --- Sound panel toggle (closed by default) ---
     soundToggleButton.setClickingTogglesState (true);
@@ -244,7 +350,7 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     seenPresetDisplayVersion = audioProcessor.getPresetDisplayVersion();
     currentUserPresetName = audioProcessor.getCurrentUserPresetName();
     refreshPresetSelectionDisplay();
-    setSize (940, 380);
+    setSize (940, 404);
     startTimerHz (15);
 }
 
@@ -318,10 +424,30 @@ void ReviChoirENAudioProcessorEditor::setSoundPanelOpen (bool open)
         item->slider.setVisible (open);
         item->label.setVisible (open);
     }
-    setSize (940, open ? 608 : 380);
+    setSize (940, open ? 632 : 404);
+}
+
+void ReviChoirENAudioProcessorEditor::setAfterLyricsModeFromUi (
+    keisoplug::AfterLyricsMode mode)
+{
+    afterLyricsBox.setSelectedId ((int) mode + 1,
+                                  juce::dontSendNotification);
+    audioProcessor.setAfterLyricsMode (mode);
+    syncedAfterMode = mode;
+}
+keisoplug::AfterLyricsMode
+ReviChoirENAudioProcessorEditor::getAfterLyricsModeFromUi() const
+{
+    return keisoplug::afterLyricsModeFromInt (
+        afterLyricsBox.getSelectedId() - 1);
 }
 
 void ReviChoirENAudioProcessorEditor::updateLyricFollow()
+{
+    updateLyricFollowAt (juce::Time::getMillisecondCounter());
+}
+
+void ReviChoirENAudioProcessorEditor::updateLyricFollowAt (juce::int64 nowMs)
 {
     const auto text = lyricsEditor.getText();
     if (text != followParsedText)
@@ -334,32 +460,167 @@ void ReviChoirENAudioProcessorEditor::updateLyricFollow()
         followParsed, state.transportKnown, state.playing,
         state.ppqPosition, state.beatsPerBar,
         audioProcessor.getLyricsStartBar(),
-        state.lastSungSection, state.sungSyllableCount);
+        state.lastSungSection, state.sungSyllableCount,
+        audioProcessor.getAfterLyricsMode());
     const int line = keisoplug::lyricSectionTextLine (followParsed, section);
     lyricsEditor.setCurrentLine (line);
-    // Editing = the lyrics editor holds keyboard focus (IME
-    // composition happens under the same focus). While
-    // editing, never scroll; on the first tick after focus
-    // leaves, re-evaluate and scroll if the current line is
-    // out of view.
-    const bool editing = lyricsEditor.hasKeyboardFocus (true);
-    const bool resumed = followWasEditing && ! editing;
-    followWasEditing = editing;
-    if (editing || line < 0)
-        return;
-    if (line != lastFollowedLine || resumed)
-    {
+    // Manual-scroll detection: the view Y moved since the
+    // last tick without us moving it (we record our own
+    // result below). Hold follow off for the current line
+    // only; the next line change resumes it. Edit-induced
+    // scrolling (caret chase while typing) does not hold:
+    // follow resumes once the edit pause expires.
+    const bool editing = keisoplug::lyricFollowEditing (
+        nowMs, lyricsEditor.getLastEditMs(),
+        lyricsEditor.isImeComposing());
+    const int viewY = lyricsEditor.getViewPositionY();
+    if (followObservedViewY >= 0 && viewY != followObservedViewY
+        && ! editing && line >= 0)
+        followManualHoldLine = line;
+    if (line != followManualHoldLine)
+        followManualHoldLine = -2;
+    // Every tick: if the current line is out of view and
+    // nothing holds follow off, scroll to it. followLine
+    // itself no-ops while the line is fully visible, and
+    // moves only the view (caret / selection / IME text
+    // untouched).
+    if (! editing && line >= 0 && followManualHoldLine != line)
         lyricsEditor.followLine (line, false);
-        lastFollowedLine = line;
+    followObservedViewY = lyricsEditor.getViewPositionY();
+}
+
+void ReviChoirENAudioProcessorEditor::refreshLyricsFileLabel (
+    const juce::String& status)
+{
+    const auto path = audioProcessor.getLyricsFilePath();
+    reloadLyricsButton.setEnabled (path.isNotEmpty());
+    if (status.isNotEmpty())
+    {
+        lyricsFileLabel.setColour (juce::Label::textColourId,
+                                   juce::Colour (0xffe08a8a));
+        lyricsFileLabel.setText (status, juce::dontSendNotification);
+        return;
     }
+    lyricsFileLabel.setColour (juce::Label::textColourId,
+                               juce::Colours::grey);
+    lyricsFileLabel.setText (
+        path.isEmpty() ? "No lyrics file yet (Save asks where)"
+                       : path,
+        juce::dontSendNotification);
+}
+
+bool ReviChoirENAudioProcessorEditor::saveLyricsToFile (
+    const juce::File& file)
+{
+    // Save what is in the editor now, even if its change
+    // notification has not been delivered yet.
+    const auto text = lyricsEditor.getText();
+    if (! file.replaceWithText (keisoplug::lyricsTextForFile (text),
+                                false, false, "\n"))
+    {
+        refreshLyricsFileLabel ("Save failed: "
+                                + file.getFullPathName());
+        return false;
+    }
+    audioProcessor.setLyricsText (text);
+    syncedLyricsText = text;
+    audioProcessor.setLyricsFilePath (file.getFullPathName());
+    refreshLyricsFileLabel();
+    lyricsFileLabel.setText ("Saved: " + file.getFullPathName(),
+                             juce::dontSendNotification);
+    return true;
+}
+
+bool ReviChoirENAudioProcessorEditor::loadLyricsFromFile (
+    const juce::File& file)
+{
+    if (! file.existsAsFile())
+    {
+        refreshLyricsFileLabel ("Load failed (not found): "
+                                + file.getFullPathName());
+        return false;
+    }
+    const auto text = keisoplug::lyricsTextFromFile (
+        file.loadFileAsString());
+    // Replace editor + processor together and reset the
+    // follow state, so a load while focused cannot leave
+    // stale text to be flushed back over it.
+    lyricsEditor.setText (text, juce::dontSendNotification);
+    lyricsEditor.moveCaretToTop (false);
+    syncedLyricsText = text;
+    audioProcessor.setLyricsText (text); // resets singing position
+    audioProcessor.setLyricsFilePath (file.getFullPathName());
+    lyricsEditor.setCurrentLine (-1);
+    followObservedViewY = -1;
+    followManualHoldLine = -2;
+    refreshLyricDisplay();
+    refreshLyricsFileLabel();
+    lyricsFileLabel.setText ("Loaded: " + file.getFullPathName(),
+                             juce::dontSendNotification);
+    return true;
+}
+
+bool ReviChoirENAudioProcessorEditor::reloadLyricsFromFile()
+{
+    const auto path = audioProcessor.getLyricsFilePath();
+    if (path.isEmpty())
+    {
+        refreshLyricsFileLabel();
+        return false;
+    }
+    return loadLyricsFromFile (juce::File (path));
 }
 
 void ReviChoirENAudioProcessorEditor::flushLyricsToProcessor()
 {
-    audioProcessor.setLyricsText (lyricsEditor.getText());
-    const int bar = startBarEditor.getText().getIntValue();
-    if (bar >= 1)
-        audioProcessor.setLyricsStartBar (bar);
+    // Push only edits made since the editor last synced
+    // with the processor. If the editor still shows the
+    // synced value while the processor holds a newer one
+    // (state restored after the editor opened), pull the
+    // processor value into the editor instead of
+    // overwriting it with stale text (v1.3.0).
+    if (lyricsEditor.getText() != syncedLyricsText)
+    {
+        audioProcessor.setLyricsText (lyricsEditor.getText());
+        syncedLyricsText = lyricsEditor.getText();
+    }
+    else if (lyricsEditor.getText() != audioProcessor.getLyricsText())
+    {
+        lyricsEditor.setText (audioProcessor.getLyricsText(),
+                              juce::dontSendNotification);
+        syncedLyricsText = lyricsEditor.getText();
+        followObservedViewY = -1;
+    }
+    if (startBarEditor.getText() != syncedStartBarText)
+    {
+        const int bar = startBarEditor.getText().getIntValue();
+        if (bar >= 1)
+        {
+            audioProcessor.setLyricsStartBar (bar);
+            syncedStartBarText = startBarEditor.getText();
+        }
+    }
+    else if (startBarEditor.getText().getIntValue()
+             != audioProcessor.getLyricsStartBar())
+    {
+        startBarEditor.setText (
+            juce::String (audioProcessor.getLyricsStartBar()),
+            juce::dontSendNotification);
+        syncedStartBarText = startBarEditor.getText();
+    }
+    if (getAfterLyricsModeFromUi() != syncedAfterMode)
+    {
+        audioProcessor.setAfterLyricsMode (getAfterLyricsModeFromUi());
+        syncedAfterMode = getAfterLyricsModeFromUi();
+    }
+    else if (getAfterLyricsModeFromUi()
+             != audioProcessor.getAfterLyricsMode())
+    {
+        afterLyricsBox.setSelectedId (
+            (int) audioProcessor.getAfterLyricsMode() + 1,
+            juce::dontSendNotification);
+        syncedAfterMode = audioProcessor.getAfterLyricsMode();
+    }
 }
 
 void ReviChoirENAudioProcessorEditor::timerCallback()
@@ -368,22 +629,52 @@ void ReviChoirENAudioProcessorEditor::timerCallback()
     refreshEngineButtons();
     refreshLyricDisplay();
     updateLyricFollow();
-    // State restore while the editor is open: follow the
-    // processor's lyrics unless the user is typing.
-    if (! lyricsEditor.hasKeyboardFocus (true)
+    {
+        const auto path = audioProcessor.getLyricsFilePath();
+        const auto shown = lyricsFileLabel.getText();
+        if ((shown.startsWith ("No lyrics file") && path.isNotEmpty())
+            || (path.isNotEmpty() && shown == path))
+            refreshLyricsFileLabel();
+        else
+            reloadLyricsButton.setEnabled (path.isNotEmpty());
+    }
+    // State restore while the editor is open: if the user
+    // has not edited since the last sync, follow the
+    // processor at once (even with keyboard focus, so a
+    // later flush cannot resurrect the stale text); while
+    // the user has unsynced edits, leave their text alone.
+    if (lyricsEditor.getText() == syncedLyricsText
+        && ! lyricsEditor.isImeComposing()
         && lyricsEditor.getText() != audioProcessor.getLyricsText())
+    {
         lyricsEditor.setText (audioProcessor.getLyricsText(),
                               juce::dontSendNotification);
+        syncedLyricsText = lyricsEditor.getText();
+        followObservedViewY = -1; // restore scroll is not manual
+    }
+    if (startBarEditor.getText() == syncedStartBarText
+        && startBarEditor.getText().getIntValue()
+               != audioProcessor.getLyricsStartBar())
+    {
+        startBarEditor.setText (
+            juce::String (audioProcessor.getLyricsStartBar()),
+            juce::dontSendNotification);
+        syncedStartBarText = startBarEditor.getText();
+    }
+    if (getAfterLyricsModeFromUi() == syncedAfterMode
+        && getAfterLyricsModeFromUi()
+               != audioProcessor.getAfterLyricsMode())
+    {
+        afterLyricsBox.setSelectedId (
+            (int) audioProcessor.getAfterLyricsMode() + 1,
+            juce::dontSendNotification);
+        syncedAfterMode = audioProcessor.getAfterLyricsMode();
+    }
     // Gutter: follow Start bar restores and keep the numbers
     // glued to the text while scrolling.
     lyricsEditor.setStartBar (audioProcessor.getLyricsStartBar());
     lyricsEditor.repaint (0, 0, LyricsTextEditor::gutterWidth,
                           lyricsEditor.getHeight());
-    if (! startBarEditor.hasKeyboardFocus (true)
-        && startBarEditor.getText().getIntValue()
-               != audioProcessor.getLyricsStartBar())
-        startBarEditor.setText (juce::String (audioProcessor.getLyricsStartBar()),
-                                juce::dontSendNotification);
     // Program change / user preset load on the processor side:
     // sync the displayed preset name.
     const int version = audioProcessor.getPresetDisplayVersion();
@@ -668,16 +959,34 @@ void ReviChoirENAudioProcessorEditor::resized()
     presetBox.setBounds (selectorRow.removeFromLeft (260));
     area.removeFromTop (10);
 
-    // Lyrics caption row: caption left, Start bar right.
+    // Lyrics caption row: caption left, After lyrics mode
+    // and Start bar right (908 = caption ~472 + After label
+    // 84 + combo 104 + gaps 30 + Start label 64 + field 48,
+    // with slack; checked in the UI capture).
     {
         auto row = area.removeFromTop (18);
         startBarEditor.setBounds (row.removeFromRight (48));
         row.removeFromRight (6);
         startBarLabel.setBounds (row.removeFromRight (64));
+        row.removeFromRight (14);
+        afterLyricsBox.setBounds (row.removeFromRight (104));
+        row.removeFromRight (6);
+        afterLyricsLabel.setBounds (row.removeFromRight (84));
         lyricsCaption.setBounds (row);
     }
     lyricsEditor.setBounds (area.removeFromTop (110)); // 908 x 110
-    area.removeFromTop (8);
+    area.removeFromTop (6);
+    {
+        auto row = area.removeFromTop (24);
+        saveLyricsButton.setBounds (row.removeFromLeft (64));
+        row.removeFromLeft (6);
+        reloadLyricsButton.setBounds (row.removeFromLeft (76));
+        row.removeFromLeft (6);
+        openLyricsButton.setBounds (row.removeFromLeft (76));
+        row.removeFromLeft (10);
+        lyricsFileLabel.setBounds (row);
+    }
+    area.removeFromTop (6);
     currentLyricLabel.setBounds (area.removeFromTop (26));
     {
         auto row = area.removeFromTop (18);

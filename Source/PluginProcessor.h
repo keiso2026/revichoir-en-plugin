@@ -101,6 +101,26 @@ public:
     juce::String getLyricsText() const;
     void setLyricsStartBar (int bar); // DAW bar of lyrics line 1
     int getLyricsStartBar() const { return lyricsStartBar.load(); }
+    // After-lyrics mode (v1.3.0): what notes sing once the
+    // lyrics run out (Loop / Silence / La la la / Do re mi,
+    // default La la la). Non-parameter state like the text
+    // and start bar, with the same host notification; it is
+    // deliberately NOT a parameter, so presets and A/B never
+    // touch it. Changing it does not reset the lyric
+    // position.
+    void setAfterLyricsMode (keisoplug::AfterLyricsMode mode);
+    keisoplug::AfterLyricsMode getAfterLyricsMode() const
+    {
+        return keisoplug::afterLyricsModeFromInt (afterLyricsMode.load());
+    }
+    // Lyrics text file path (v1.3.0): remembered so Save /
+    // Reload are one button after the first dialog. The
+    // plugin cannot know the DAW song file's folder (no
+    // such VST3/AU API), so the user picks the file once.
+    // Non-parameter state like the lyrics themselves; if it
+    // fails to restore, the buttons simply ask again.
+    void setLyricsFilePath (const juce::String& path);
+    juce::String getLyricsFilePath() const;
     juce::String getCurrentLyricDisplay() const;
     juce::StringArray getUnknownLyricWords() const;
     // Editor follow-scroll / gutter highlight (v1.2.2): the
@@ -143,6 +163,8 @@ public:
     int getDebugOnsetQueueCount() const { return dsp.getOnsetQueueCount(); }
     int getDebugLyricLine() const { return lyricLineIndex.load(); }
     int getDebugLyricSyllableIndex() const { return lyricSyllableIndex.load(); }
+    bool getDebugBeyondLyrics() const { return lyricBeyondLyrics.load(); }
+    int getDebugHeldLyricCount() const { return heldLyricCount; }
     juce::String getDebugLastSungWord() const;
     int getDebugSungSyllableCount() const { return sungSyllableCount.load(); }
     int getDebugPendingCodaCount() const { return dsp.getPendingCodaCount(); }
@@ -186,6 +208,11 @@ private:
     keisoplug::ChoirParams readChoirParams();
     void handleMidiMessage (const juce::MidiMessage& msg);
     void handleLyricNoteOn (int note, float velocity);
+    // Sings one after-lyrics note (Silence / La la la /
+    // Do re mi; Loop never reaches here). lastSection is the
+    // final line/section index, kept as the current line so
+    // the gutter highlight stays on the last line.
+    void singAfterLyricsNote (int note, float velocity, int lastSection);
     void updateTransportForBlock();
     std::shared_ptr<const keisoplug::ParsedLyrics> parsedLyricsSnapshot() const;
 
@@ -205,8 +232,11 @@ private:
     // on note-on only.
     mutable juce::CriticalSection lyricsLock;
     juce::String lyricsText;
+    juce::String lyricsFilePath; // guarded by lyricsLock
     std::shared_ptr<const keisoplug::ParsedLyrics> parsedLyrics;
     std::atomic<int> lyricsStartBar { 1 }; // DAW bar 1 = line 1
+    std::atomic<int> afterLyricsMode {
+        (int) keisoplug::defaultAfterLyricsMode };
     bool restoringState = false; // suppress dirty notify on load
     // Assignment state (audio thread).
     std::atomic<int> lyricLineIndex { 0 };
@@ -220,10 +250,28 @@ private:
     std::atomic<bool> lyricGapSkipArmed { false };
     int lyricExhaustedBarIndex = -9999;
     int lyricLastNoteBarIndex = -9999;
+    // Playback / sync landed past the last section or line
+    // in a non-Loop after-lyrics mode: notes sing the
+    // after-lyrics behaviour until a sync lands back inside
+    // the lyrics (v1.3.0).
+    std::atomic<bool> lyricBeyondLyrics { false };
+    int afterLyricsIndex = 0; // do-re-mi cycle position
+    bool lastArticulationSilent = false;
+    // Same-pitch retrigger removed a sounding held note at
+    // the start of handleLyricNoteOn; if the new note turns
+    // out silent, that voice must still be released.
+    int retriggeredSoundingNote = -1;
     mutable juce::CriticalSection lyricDisplayLock;
     juce::String currentLyricDisplay;
     juce::String lastSungWord;
+    // Held melody notes and how each is sounding. Silence
+    // after-lyrics notes are held as Silent so chord joins
+    // stay silent and their note-off never releases a voice;
+    // a sounding note cut off by a Silence note becomes
+    // Released so its later physical note-off is a no-op.
+    enum class HeldKind { Sounding, Silent, Released };
     int heldLyricNotes[32] = {};
+    HeldKind heldLyricKinds[32] = {};
     int heldLyricCount = 0;
     std::int64_t sampleCounter = 0;
     std::int64_t lastNoteOffSample = -1;

@@ -441,17 +441,26 @@ void ReviChoirENAudioProcessor::handleMidiMessage (const juce::MidiMessage& msg)
         const int note = msg.getNoteNumber();
         if (note >= 48)
         {
+            bool sounding = true; // unknown note: old behaviour
             for (int i = 0; i < heldLyricCount; ++i)
                 if (heldLyricNotes[i] == note)
                 {
+                    sounding = heldLyricKinds[i] == HeldKind::Sounding;
                     for (int j = i + 1; j < heldLyricCount; ++j)
+                    {
                         heldLyricNotes[j - 1] = heldLyricNotes[j];
+                        heldLyricKinds[j - 1] = heldLyricKinds[j];
+                    }
                     --heldLyricCount;
                     break;
                 }
             if (heldLyricCount == 0)
                 lastNoteOffSample = sampleCounter;
-            dsp.noteOff (note);
+            // Silent / already-released notes own no voice:
+            // releasing one must not cut a sounding note that
+            // happens to share the pitch.
+            if (sounding)
+                dsp.noteOff (note);
         }
     }
     else if (msg.isPitchWheel())
@@ -506,6 +515,8 @@ void ReviChoirENAudioProcessor::setLyricsText (const juce::String& text)
     lyricSyllableIndex.store (0);
     lyricSyncPending.store (true); // re-anchor at next note
     lyricGapSkipArmed.store (false);
+    lyricBeyondLyrics.store (false);
+    afterLyricsIndex = 0;
     if (changed && ! restoringState)
         updateHostDisplay (ChangeDetails {}
                                .withNonParameterStateChanged (true));
@@ -523,9 +534,41 @@ void ReviChoirENAudioProcessor::setLyricsStartBar (int bar)
     lyricSyllableIndex.store (0);
     lyricSyncPending.store (true);
     lyricGapSkipArmed.store (false);
+    lyricBeyondLyrics.store (false);
+    afterLyricsIndex = 0;
     if (changed && ! restoringState)
         updateHostDisplay (ChangeDetails {}
                                .withNonParameterStateChanged (true));
+}
+void ReviChoirENAudioProcessor::setAfterLyricsMode (
+    keisoplug::AfterLyricsMode mode)
+{
+    const bool changed = afterLyricsMode.exchange ((int) mode)
+                         != (int) mode;
+    // No position reset: the next note simply follows the
+    // new mode (a beyond-lyrics position wraps in Loop,
+    // sings the after behaviour otherwise).
+    if (changed && ! restoringState)
+        updateHostDisplay (ChangeDetails {}
+                               .withNonParameterStateChanged (true));
+}
+void ReviChoirENAudioProcessor::setLyricsFilePath (
+    const juce::String& path)
+{
+    bool changed = false;
+    {
+        const juce::ScopedLock lock (lyricsLock);
+        changed = lyricsFilePath != path;
+        lyricsFilePath = path;
+    }
+    if (changed && ! restoringState)
+        updateHostDisplay (ChangeDetails {}
+                               .withNonParameterStateChanged (true));
+}
+juce::String ReviChoirENAudioProcessor::getLyricsFilePath() const
+{
+    const juce::ScopedLock lock (lyricsLock);
+    return lyricsFilePath;
 }
 juce::String ReviChoirENAudioProcessor::getCurrentLyricDisplay() const
 {
@@ -615,29 +658,120 @@ void ReviChoirENAudioProcessor::updateTransportForBlock()
     followBeatsPerBar.store (transportBeatsPerBar);
 }
 
+void ReviChoirENAudioProcessor::singAfterLyricsNote (int note,
+                                                     float velocity,
+                                                     int lastSection)
+{
+    const auto mode = getAfterLyricsMode();
+    const std::int64_t now = sampleCounter;
+    // Stay beyond the lyrics until a sync/seek/loop lands
+    // back inside (or the mode switches to Loop). Without
+    // this, the exhausted stream position normalises back
+    // to the first syllable on the next note.
+    lyricBeyondLyrics.store (true);
+    lyricLineIndex.store (juce::jmax (0, lastSection));
+    lyricGapSkipArmed.store (false);
+    lastArticulationSample = now;
+    if (transportKnown)
+        lyricLastNoteBarIndex = (int) std::floor (
+            transportPpq / transportBeatsPerBar + 1.0e-6);
+    auto addHeld = [this, note] (HeldKind kind)
+    {
+        if (heldLyricCount < 32)
+        {
+            heldLyricNotes[heldLyricCount] = note;
+            heldLyricKinds[heldLyricCount] = kind;
+            ++heldLyricCount;
+        }
+    };
+    if (mode == keisoplug::AfterLyricsMode::Silence)
+    {
+        // The note does not sound. Any lyric note still
+        // sounding is released (its pending coda still sings,
+        // as at a normal note-off, then silence), and this
+        // note is held as Silent so a chord join stays silent
+        // and its note-off releases nothing.
+        for (int i = 0; i < heldLyricCount; ++i)
+            if (heldLyricKinds[i] == HeldKind::Sounding)
+            {
+                dsp.noteOff (heldLyricNotes[i]);
+                heldLyricKinds[i] = HeldKind::Released;
+            }
+        if (retriggeredSoundingNote >= 0)
+        {
+            dsp.noteOff (retriggeredSoundingNote);
+            retriggeredSoundingNote = -1;
+        }
+        addHeld (HeldKind::Silent);
+        lastArticulationSilent = true;
+        const juce::ScopedLock lock (lyricDisplayLock);
+        lastSungWord = "(silence)";
+        currentLyricDisplay = "After lyrics: silence";
+        return;
+    }
+    const auto syl = keisoplug::afterLyricsSyllable (mode,
+                                                     afterLyricsIndex);
+    ++afterLyricsIndex;
+    keisoplug::PluginDSP::SungSyllable sung;
+    sung.onset = syl.onset;
+    sung.onsetCount = syl.onsetCount;
+    sung.vowel = syl.vowel;
+    sung.coda = syl.coda;
+    sung.codaCount = syl.codaCount;
+    sung.glide = syl.glide;
+    dsp.noteOnSyllable (note, velocity, sung);
+    addHeld (HeldKind::Sounding);
+    lastArticulationSilent = false;
+    sungSyllableCount.fetch_add (1);
+    juce::String ipa;
+    for (int i = 0; i < syl.onsetCount; ++i)
+        ipa += keisoplug::consonantIPA (syl.onset[(size_t) i]);
+    ipa += keisoplug::vowelIPA (syl.vowel);
+    const juce::ScopedLock lock (lyricDisplayLock);
+    lastSungWord = syl.word;
+    currentLyricDisplay = "After lyrics: " + syl.word
+                          + "  (" + ipa + ")";
+}
+
 void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
 {
     const std::int64_t now = sampleCounter;
     // Same pitch still held: a retrigger, not a chord addition.
+    retriggeredSoundingNote = -1;
     for (int i = 0; i < heldLyricCount; ++i)
         if (heldLyricNotes[i] == note)
         {
+            if (heldLyricKinds[i] == HeldKind::Sounding)
+                retriggeredSoundingNote = note;
             for (int j = i + 1; j < heldLyricCount; ++j)
+            {
                 heldLyricNotes[j - 1] = heldLyricNotes[j];
+                heldLyricKinds[j - 1] = heldLyricKinds[j];
+            }
             --heldLyricCount;
             break;
         }
-    auto addHeld = [this, note]
+    auto addHeld = [this, note] (HeldKind kind = HeldKind::Sounding)
     {
         if (heldLyricCount < 32)
-            heldLyricNotes[heldLyricCount++] = note;
+        {
+            heldLyricNotes[heldLyricCount] = note;
+            heldLyricKinds[heldLyricCount] = kind;
+            ++heldLyricCount;
+        }
     };
-    // Chord: notes arriving together sing the same syllable.
+    // Chord: notes arriving together sing the same syllable
+    // (and stay silent together after a Silence note).
     if (heldLyricCount > 0
         && now - lastArticulationSample <= (std::int64_t) (0.030 * currentSampleRate))
     {
-        dsp.joinNote (note, velocity);
-        addHeld();
+        if (lastArticulationSilent)
+            addHeld (HeldKind::Silent);
+        else
+        {
+            dsp.joinNote (note, velocity);
+            addHeld();
+        }
         return;
     }
 
@@ -645,18 +779,29 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
     if (parsed == nullptr || parsed->lines.empty())
     {
         dsp.noteOnMelisma (note, velocity);
+        lastArticulationSilent = false;
         addHeld();
         return;
     }
     const int numLines = (int) parsed->lines.size();
+    const auto afterMode = getAfterLyricsMode();
+    const bool loopAfter = afterMode == keisoplug::AfterLyricsMode::Loop;
     int totalSyllables = 0;
     for (const auto& l : parsed->lines)
         totalSyllables += (int) l.syllables.size();
     if (totalSyllables == 0)
     {
-        dsp.noteOnMelisma (note, velocity);
-        lastArticulationSample = now;
-        addHeld();
+        // No lyrics at all counts as already past the end
+        // (Loop keeps the old plain-melisma behaviour).
+        if (loopAfter)
+        {
+            dsp.noteOnMelisma (note, velocity);
+            lastArticulationSample = now;
+            lastArticulationSilent = false;
+            addHeld();
+        }
+        else
+            singAfterLyricsNote (note, velocity, numLines - 1);
         return;
     }
     int lineIndex = lyricLineIndex.load();
@@ -689,9 +834,27 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
         {
             dsp.noteOnMelisma (note, velocity);
             lastArticulationSample = now;
+            lastArticulationSilent = false;
             addHeld();
             return;
         }
+        // Starting playback past the last section ("|") or
+        // line (no "|", one line per bar): non-Loop modes
+        // sing the after-lyrics behaviour instead of wrapping
+        // to the first lyric (v1.3.0).
+        const int totalSpan = parsed->hasBarMarkers
+            ? keisoplug::lyricTotalBarSpan (*parsed) : numLines;
+        if (! loopAfter && lineForBar >= totalSpan)
+        {
+            lyricSyncPending.store (false);
+            lyricBeyondLyrics.store (true);
+            lyricExhaustedBarIndex = -9999;
+            lyricLastNoteBarIndex = barIndex;
+            singAfterLyricsNote (note, velocity, numLines - 1);
+            return;
+        }
+        lyricBeyondLyrics.store (false);
+        afterLyricsIndex = 0;
         lineIndex = sectionForBarOffset (lineForBar, false);
         syllableIndex = 0;
         lyricSyncPending.store (false);
@@ -706,13 +869,24 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
         // Bar head crossed during continuous playback: align
         // to this bar's "|" section head, discarding any
         // syllables left in the previous section. Sections
-        // map to successive bars from the start bar, wrapping
-        // after the last section.
+        // map to successive bars from the start bar. Past the
+        // last section, Loop wraps to the first; the other
+        // modes switch to the after-lyrics behaviour and stay
+        // there until a sync lands back inside (v1.3.0).
         const int lineForBar = barIndex - (lyricsStartBar.load() - 1);
+        if (! loopAfter && lineForBar >= keisoplug::lyricTotalBarSpan (*parsed))
+        {
+            lyricBeyondLyrics.store (true);
+            lyricExhaustedBarIndex = -9999;
+            singAfterLyricsNote (note, velocity, numLines - 1);
+            return;
+        }
         const int section = lineForBar >= 0
             ? sectionForBarOffset (lineForBar, true) : -1;
         if (section >= 0)
         {
+            lyricBeyondLyrics.store (false);
+            afterLyricsIndex = 0;
             lineIndex = section;
             syllableIndex = 0;
             lyricGapSkipArmed.store (false);
@@ -722,9 +896,29 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
     else if (lyricSyncPending.load())
     {
         // No transport: start from the stream head.
+        lyricBeyondLyrics.store (false);
+        afterLyricsIndex = 0;
         lineIndex = 0;
         syllableIndex = 0;
         lyricSyncPending.store (false);
+        lyricGapSkipArmed.store (false);
+        lyricExhaustedBarIndex = -9999;
+    }
+
+    // Already past the lyrics (continuous playback beyond
+    // the last section, or the mode was switched while
+    // there): every note follows the after-lyrics mode.
+    // Switching to Loop here wraps to the first syllable.
+    if (lyricBeyondLyrics.load())
+    {
+        if (! loopAfter)
+        {
+            singAfterLyricsNote (note, velocity, numLines - 1);
+            return;
+        }
+        lyricBeyondLyrics.store (false);
+        lineIndex = 0;
+        syllableIndex = 0;
         lyricGapSkipArmed.store (false);
         lyricExhaustedBarIndex = -9999;
     }
@@ -775,23 +969,33 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
 
     if (! normalize())
     {
-        // Lyrics exhausted. Extra notes in the same phrase are
-        // melisma; after a >300 ms gap, or in a later bar, the
-        // stream wraps to the first syllable.
+        // Lyrics exhausted. Inside a "|" section during
+        // playback, extra notes are melisma until the bar
+        // head (unchanged in every mode; past the last
+        // section the bar-head handling above switches to
+        // the after-lyrics behaviour). Otherwise Loop keeps
+        // the old rule (melisma in the same phrase, wrap
+        // after a >300 ms gap or in a later bar) and the
+        // other modes sing the after-lyrics behaviour from
+        // the first note past the end (v1.3.0).
         const bool laterBar = transportKnown
             && lyricExhaustedBarIndex != -9999
             && barIndex > lyricExhaustedBarIndex;
         if (parsed->hasBarMarkers && transportKnown && transportPlaying)
         {
-            // Section sung out: melisma until the next bar
-            // head aligns to the next section (handled above
-            // on the first note of that bar).
             dsp.noteOnMelisma (note, velocity);
             lyricLineIndex.store (lineIndex);
             lyricSyllableIndex.store (syllableIndex);
             lyricLastNoteBarIndex = barIndex;
             lastArticulationSample = now;
+            lastArticulationSilent = false;
             addHeld();
+            return;
+        }
+        if (! loopAfter)
+        {
+            lyricSyllableIndex.store (syllableIndex);
+            singAfterLyricsNote (note, velocity, numLines - 1);
             return;
         }
         if (gapOver300 || laterBar)
@@ -809,6 +1013,7 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
             lyricLineIndex.store (lineIndex);
             lyricSyllableIndex.store (syllableIndex);
             lastArticulationSample = now;
+            lastArticulationSilent = false;
             addHeld();
             return;
         }
@@ -846,6 +1051,13 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
                 && ! (parsed->hasBarMarkers && transportKnown
                       && transportPlaying))
             {
+                if (! loopAfter)
+                {
+                    // Skipped past the end: after-lyrics mode.
+                    lyricSyllableIndex.store (syllableIndex);
+                    singAfterLyricsNote (note, velocity, numLines - 1);
+                    return;
+                }
                 // Skipped past the end: wrap to the first word.
                 lineIndex = 0;
                 syllableIndex = 0;
@@ -864,6 +1076,7 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
         if (transportKnown)
             lyricLastNoteBarIndex = barIndex;
         lastArticulationSample = now;
+        lastArticulationSilent = false;
         addHeld();
         return;
     }
@@ -880,6 +1093,8 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
     lyricLineIndex.store (lineIndex);
     lyricSyllableIndex.store (syllableIndex + 1);
     lyricGapSkipArmed.store (true);
+    lastArticulationSilent = false;
+    afterLyricsIndex = 0; // re-entering lyrics restarts do-re-mi
     if (transportKnown)
         lyricLastNoteBarIndex = barIndex;
     sungSyllableCount.fetch_add (1);
@@ -921,6 +1136,9 @@ void ReviChoirENAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
     lyricSyllableIndex.store (0);
     lyricSyncPending.store (true);
     lyricGapSkipArmed.store (false);
+    lyricBeyondLyrics.store (false);
+    afterLyricsIndex = 0;
+    lastArticulationSilent = false;
     lyricExhaustedBarIndex = -9999;
     lyricLastNoteBarIndex = -9999;
     lastTransportPlaying = false;
@@ -949,6 +1167,7 @@ void ReviChoirENAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     {
         dsp.panic();
         heldLyricCount = 0;
+        lastArticulationSilent = false;
         lastNoteOffSample = -1;
     }
     updateTransportForBlock();
@@ -994,16 +1213,56 @@ juce::AudioProcessorEditor* ReviChoirENAudioProcessor::createEditor()
     return new ReviChoirENAudioProcessorEditor (*this);
 }
 
+namespace
+{
+// ABState / LyricsState live OUTSIDE the APVTS tree; they
+// are attached only to the copy being serialised. They must
+// never be left in the tree handed to apvts.replaceState():
+// copyState() would then carry the restored (old) children
+// into the next save alongside the fresh ones, the children
+// would accumulate on every save/restore cycle, and
+// getChildWithName() returns the FIRST match - the oldest
+// snapshot. That was the real cause of lyrics reverting to
+// the first typed fragment after reopening a song (the
+// v1.2.3 host-notification fix was necessary but not
+// sufficient). Strip them on both sides, and when reading
+// a state that already contains duplicates (saved by an
+// older version), take the LAST child: each save appended
+// the then-current snapshot, so the last one is newest.
+void removeStateChildren (juce::ValueTree& tree)
+{
+    for (int i = tree.getNumChildren(); --i >= 0;)
+    {
+        const auto type = tree.getChild (i).getType();
+        if (type == juce::Identifier ("ABState")
+            || type == juce::Identifier ("LyricsState"))
+            tree.removeChild (i, nullptr);
+    }
+}
+juce::ValueTree lastChildWithName (const juce::ValueTree& tree,
+                                   const char* name)
+{
+    for (int i = tree.getNumChildren(); --i >= 0;)
+        if (tree.getChild (i).hasType (name))
+            return tree.getChild (i);
+    return {};
+}
+} // namespace
+
 void ReviChoirENAudioProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
     // Belt and braces (v1.2.3): pull the editor's current
     // text in before serialising, so even an edit whose
-    // change notification was somehow missed is saved.
+    // change notification was somehow missed is saved. The
+    // flush only pushes what the user edited since the
+    // editor last synced, so it cannot overwrite a state
+    // restored after the editor opened (v1.3.0).
     if (auto* editor = dynamic_cast<ReviChoirENAudioProcessorEditor*> (
             getActiveEditor()))
         editor->flushLyricsToProcessor();
     if (auto state = apvts.copyState(); state.isValid())
     {
+        removeStateChildren (state); // never duplicate (above)
         juce::ValueTree ab ("ABState");
         ab.setProperty ("activeSlot", activeABSlot, nullptr);
         ab.setProperty ("slotA", keisoplug::snapshotToJSONString (abSlotA), nullptr);
@@ -1012,6 +1271,9 @@ void ReviChoirENAudioProcessor::getStateInformation (juce::MemoryBlock& dest)
         juce::ValueTree lyrics ("LyricsState");
         lyrics.setProperty ("text", getLyricsText(), nullptr);
         lyrics.setProperty ("startBar", lyricsStartBar.load(), nullptr);
+        lyrics.setProperty ("afterLyrics", afterLyricsMode.load(),
+                            nullptr);
+        lyrics.setProperty ("lyricsFile", getLyricsFilePath(), nullptr);
         state.addChild (lyrics, -1, nullptr);
         std::unique_ptr<juce::XmlElement> xml (state.createXml());
         copyXmlToBinary (*xml, dest);
@@ -1024,7 +1286,7 @@ void ReviChoirENAudioProcessor::setStateInformation (const void* data, int size)
     if (xml != nullptr && xml->hasTagName (apvts.state.getType()))
     {
         auto tree = juce::ValueTree::fromXml (*xml);
-        auto ab = tree.getChildWithName ("ABState");
+        auto ab = lastChildWithName (tree, "ABState");
         abSlotA = {};
         abSlotB = {};
         activeABSlot = 0;
@@ -1034,7 +1296,7 @@ void ReviChoirENAudioProcessor::setStateInformation (const void* data, int size)
             abSlotB = keisoplug::snapshotFromJSONString (ab.getProperty ("slotB", "").toString());
             activeABSlot = juce::jlimit (0, 1, (int) ab.getProperty ("activeSlot", 0));
         }
-        auto lyrics = tree.getChildWithName ("LyricsState");
+        auto lyrics = lastChildWithName (tree, "LyricsState");
         if (lyrics.isValid())
         {
             restoringState = true;
@@ -1042,8 +1304,19 @@ void ReviChoirENAudioProcessor::setStateInformation (const void* data, int size)
                                                keisoplug::defaultLyricsText())
                                .toString());
             setLyricsStartBar ((int) lyrics.getProperty ("startBar", 1));
+            // States saved before v1.3.0 have no afterLyrics
+            // entry: they read as the default (La la la).
+            setAfterLyricsMode (keisoplug::afterLyricsModeFromInt (
+                (int) lyrics.getProperty (
+                    "afterLyrics",
+                    (int) keisoplug::defaultAfterLyricsMode)));
+            setLyricsFilePath (lyrics.getProperty ("lyricsFile", "")
+                                   .toString());
             restoringState = false;
         }
+        // Keep ABState/LyricsState out of the live APVTS
+        // tree, or the next copyState() duplicates them.
+        removeStateChildren (tree);
         apvts.replaceState (tree);
         lastPreset = -1;
     }

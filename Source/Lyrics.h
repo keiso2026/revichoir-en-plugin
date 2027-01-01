@@ -69,6 +69,59 @@ namespace lyricvowel
 enum { I, IH, EI, EH, AE, AH, AW, OU, UH, OO, U2, SCHWA };
 }
 
+// What notes sing once the lyrics run out (v1.3.0, user
+// request: do not jump back to the first lyric unless asked).
+// Loop is the pre-v1.3.0 behaviour; LaLaLa is the default.
+// Stored as non-parameter state beside the lyrics text; a
+// state saved before v1.3.0 has no entry and reads as the
+// default. The integer values are saved in projects, so do
+// not reorder.
+enum class AfterLyricsMode
+{
+    Loop = 0,    // wrap to the first syllable / section
+    Silence = 1, // notes after the lyrics do not sound
+    LaLaLa = 2,  // every later note sings the ra syllable
+    DoReMi = 3   // do re mi fa so la shi, cycling
+};
+inline constexpr AfterLyricsMode defaultAfterLyricsMode =
+    AfterLyricsMode::LaLaLa;
+inline AfterLyricsMode afterLyricsModeFromInt (int value)
+{
+    return value >= 0 && value <= 3
+        ? (AfterLyricsMode) value : defaultAfterLyricsMode;
+}
+
+// Syllable sung by the LaLaLa / DoReMi after-lyrics modes.
+// index counts after-lyrics notes (chords count once); the
+// do-re-mi cycle is do re mi fa so la shi (7), built from the
+// same phoneme mapping as kana input (ra-row = English r,
+// shi = sh, vowels a=ah e=eh i=i o=aw), and the word shown
+// in the current-syllable display is the kana itself.
+inline LyricSyllable afterLyricsSyllable (AfterLyricsMode mode, int index)
+{
+    namespace V = lyricvowel;
+    struct Entry { Cons onset; int vowel; const char* word; };
+    static const Entry doReMi[7] = {
+        { Cons::D,  V::AW, "\xe3\x83\x89" },             // do
+        { Cons::R,  V::EH, "\xe3\x83\xac" },             // re
+        { Cons::M,  V::I,  "\xe3\x83\x9f" },             // mi
+        { Cons::F,  V::AH, "\xe3\x83\x95\xe3\x82\xa1" }, // fa
+        { Cons::S,  V::AW, "\xe3\x82\xbd" },             // so
+        { Cons::R,  V::AH, "\xe3\x83\xa9" },             // la (ra)
+        { Cons::SH, V::I,  "\xe3\x82\xb7" },             // shi
+    };
+    const Entry& e = mode == AfterLyricsMode::DoReMi
+        ? doReMi[((index % 7) + 7) % 7]
+        : doReMi[5]; // LaLaLa: the ra syllable every note
+    LyricSyllable s;
+    s.onset[0] = e.onset;
+    s.onsetCount = 1;
+    s.vowel = e.vowel;
+    s.word = juce::String::fromUTF8 (e.word);
+    s.wordIndex = index;
+    return s;
+}
+
 inline juce::String defaultLyricsText()
 {
     // Amazing Grace verse 1 (3/4), "|" at each bar line.
@@ -612,6 +665,16 @@ inline std::vector<int> lyricLineStartBars (const juce::String& text,
     return bars;
 }
 
+// Total bars the "|" sections span ("||" counts two).
+inline int lyricTotalBarSpan (const ParsedLyrics& parsed)
+{
+    int totalSpan = 0;
+    for (int i = 0; i < (int) parsed.lines.size(); ++i)
+        totalSpan += i < (int) parsed.sectionBarSpans.size()
+            ? juce::jmax (1, parsed.sectionBarSpans[(size_t) i]) : 1;
+    return totalSpan;
+}
+
 // Section for a bar offset from the start bar, honouring
 // "||" multi-bar sections and wrapping after the last
 // section. headOnly returns -1 when the bar falls inside a
@@ -622,10 +685,7 @@ inline int lyricSectionForBarOffset (const ParsedLyrics& parsed,
                                      int barOffset, bool headOnly)
 {
     const int numLines = (int) parsed.lines.size();
-    int totalSpan = 0;
-    for (int i = 0; i < numLines; ++i)
-        totalSpan += i < (int) parsed.sectionBarSpans.size()
-            ? juce::jmax (1, parsed.sectionBarSpans[(size_t) i]) : 1;
+    const int totalSpan = lyricTotalBarSpan (parsed);
     if (totalSpan <= 0)
         return 0;
     int pos = ((barOffset % totalSpan) + totalSpan) % totalSpan;
@@ -647,15 +707,21 @@ inline int lyricSectionForBarOffset (const ParsedLyrics& parsed,
 // even in rests, and loop / seek jumps are followed); before
 // the start bar there is none. With "|" markers the explicit
 // section sync wins; without them it is one line per bar
-// from the start bar, wrapping after the last line (v1.2.3,
-// "|" is an optional forced-reset marker). Otherwise (no
-// transport / stopped) it is the section of the last sung
-// syllable, once anything has sung.
+// from the start bar ("|" is an optional forced-reset
+// marker). Past the last line / section the display stays
+// on the last line in EVERY after-lyrics mode, Loop
+// included (v1.3.0, user instruction: never jump back to
+// an unrelated line number; only the singing wraps in
+// Loop). Otherwise
+// (no transport / stopped) it is the section of the last
+// sung syllable, once anything has sung.
 inline int lyricCurrentSection (const ParsedLyrics& parsed,
                                 bool transportKnown, bool playing,
                                 double ppqPosition, double beatsPerBar,
                                 int startBar, int lastSungSection,
-                                int sungSyllableCount)
+                                int sungSyllableCount,
+                                AfterLyricsMode afterMode =
+                                    defaultAfterLyricsMode)
 {
     if (parsed.lines.empty())
         return -1;
@@ -666,13 +732,20 @@ inline int lyricCurrentSection (const ParsedLyrics& parsed,
         const int barOffset = barIndex - (startBar - 1);
         if (barOffset < 0)
             return -1;
+        juce::ignoreUnused (afterMode); // display clamps in all modes
         if (parsed.hasBarMarkers)
+        {
             // "|" present: the explicit section sync wins.
+            if (barOffset >= lyricTotalBarSpan (parsed))
+                return (int) parsed.lines.size() - 1;
             return lyricSectionForBarOffset (parsed, barOffset, false);
-        // No "|": one line per bar from the start bar,
-        // wrapping after the last line, so follow-scrolling
-        // and the gutter highlight advance through rest bars
-        // too (v1.2.3). parsed.lines are the text lines here.
+        }
+        // No "|": one line per bar from the start bar, so
+        // follow-scrolling and the gutter highlight advance
+        // through rest bars too (v1.2.3). parsed.lines are
+        // the text lines here.
+        if (barOffset >= (int) parsed.lines.size())
+            return (int) parsed.lines.size() - 1;
         return barOffset % (int) parsed.lines.size();
     }
     if (sungSyllableCount > 0)
@@ -707,6 +780,44 @@ inline int lyricFollowScrollDelta (int lineTop, int lineHeight,
     if (lineTop >= 0 && lineTop + lineHeight <= viewHeight)
         return 0;
     return lineTop - lineHeight;
+}
+
+// Whether follow-scrolling pauses for editing (v1.3.0).
+// Before this, merely clicking into the lyrics field gave
+// it keyboard focus and paused follow for as long as the
+// focus stayed there, which read as "follow stops partway".
+// Now only an actual text change pauses it, for a short
+// window after the last change, plus while an IME
+// composition is in progress. Focus alone never pauses.
+inline constexpr juce::int64 lyricFollowEditPauseMs = 2500;
+inline bool lyricFollowEditing (juce::int64 nowMs,
+                                juce::int64 lastEditMs,
+                                bool imeComposing)
+{
+    if (imeComposing)
+        return true;
+    return lastEditMs > 0 && nowMs - lastEditMs >= 0
+        && nowMs - lastEditMs < lyricFollowEditPauseMs;
+}
+
+// Lyrics text-file round-trip (v1.3.0). Saving appends one
+// terminator newline; loading normalises CRLF/CR to LF,
+// drops a UTF-8 BOM, and removes exactly one trailing
+// newline. That makes save -> load -> save stable even
+// when the lyrics end with intentional empty lines, and
+// tolerates the single trailing newline text editors add.
+inline juce::String lyricsTextForFile (const juce::String& text)
+{
+    return text + "\n";
+}
+inline juce::String lyricsTextFromFile (juce::String text)
+{
+    if (text.startsWithChar ((juce::juce_wchar) 0xFEFF))
+        text = text.substring (1);
+    text = text.replace ("\r\n", "\n").replace ("\r", "\n");
+    if (text.endsWithChar ('\n'))
+        text = text.dropLastCharacters (1);
+    return text;
 }
 
 inline juce::StringArray dictionaryWords()

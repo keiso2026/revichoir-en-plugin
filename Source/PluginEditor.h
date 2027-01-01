@@ -137,11 +137,37 @@ public:
         }
         return false;
     }
+    int getViewPositionY() { return getViewPositionYForTest(); }
     int getViewPositionYForTest()
     {
         if (auto* viewport = findViewport())
             return viewport->getViewPositionY();
         return 0;
+    }
+    void setViewPositionYForTest (int y)
+    {
+        if (auto* viewport = findViewport())
+            viewport->setViewPosition (viewport->getViewPositionX(), y);
+    }
+    // Edit activity for follow-scroll pausing (v1.3.0):
+    // stamped on every actual text insertion (typing, paste,
+    // IME commit) and while an IME composition is showing
+    // temporary underlining. Focus alone stamps nothing.
+    juce::int64 getLastEditMs() const { return lastEditMs; }
+    bool isImeComposing() const { return imeComposing; }
+    void noteEditActivity (juce::int64 nowMs) { lastEditMs = nowMs; }
+    void insertTextAtCaret (const juce::String& text) override
+    {
+        lastEditMs = juce::Time::getMillisecondCounter();
+        juce::TextEditor::insertTextAtCaret (text);
+    }
+    void setTemporaryUnderlining (
+        const juce::Array<juce::Range<int>>& regions) override
+    {
+        imeComposing = ! regions.isEmpty();
+        if (imeComposing)
+            lastEditMs = juce::Time::getMillisecondCounter();
+        juce::TextEditor::setTemporaryUnderlining (regions);
     }
     void paintOverChildren (juce::Graphics& g) override
     {
@@ -195,6 +221,8 @@ private:
     }
     int startBar = 1;
     int currentLine = -1;
+    juce::int64 lastEditMs = 0;
+    bool imeComposing = false;
 };
 
 class ReviChoirENAudioProcessorEditor final : public juce::AudioProcessorEditor, private juce::Timer
@@ -228,22 +256,45 @@ public:
     juce::String getDisplayedPresetText() const { return presetBox.getDisplayedText(); }
     void setSoundPanelOpen (bool open);
     bool isSoundPanelOpen() const { return soundPanelOpen; }
-    // Playback follow (v1.2.2): highlights the current
-    // section's gutter number and scrolls the lyrics view to
-    // it when it leaves the visible area. Called by the editor
-    // timer; public so tests / the capture tool can drive the
-    // exact path. While the lyrics editor has keyboard focus
-    // (editing, IME included) scrolling pauses; it resumes on
-    // the first tick after focus leaves. Scrolling happens
-    // only when the current line changes (or on resume), so
-    // manually scrolling away mid-line is not fought.
+    // Playback follow (v1.2.2, reworked v1.3.0): highlights
+    // the current section's gutter number and keeps its line
+    // visible. Every timer tick re-checks visibility, so a
+    // scroll missed for any reason is retried on the next
+    // tick instead of being lost. Scrolling pauses only
+    // briefly after an actual text edit (and during IME
+    // composition) - keyboard focus alone no longer pauses
+    // it, which used to stop follow for good after a single
+    // click into the field. A manual scroll (wheel /
+    // scrollbar / click-scroll) is detected from the view
+    // position changing behind our back and holds follow
+    // off until the current line next changes, so looking
+    // ahead mid-line is not fought. Public so tests / the
+    // capture tool can drive the exact path; the At variant
+    // takes the clock for tests.
     void updateLyricFollow();
+    void updateLyricFollowAt (juce::int64 nowMs);
+    // After-lyrics mode control (v1.3.0), public for tests.
+    void setAfterLyricsModeFromUi (keisoplug::AfterLyricsMode mode);
+    keisoplug::AfterLyricsMode getAfterLyricsModeFromUi() const;
     // Pushes the lyrics editor's current text (and the
     // Start bar field) into the processor. Called on focus
     // loss and by the processor right before it serialises
     // state (v1.2.3), so a save can never miss the latest
     // edit even if a change notification was dropped.
     void flushLyricsToProcessor();
+    // Lyrics text file (v1.3.0): Save writes the current
+    // lyrics to the remembered file (dialog first time),
+    // Reload re-reads it, Open... picks another file. The
+    // file operations are separate from the dialogs so
+    // tests can drive them headlessly. Failures are shown
+    // in the file label, never silent.
+    bool saveLyricsToFile (const juce::File& file);
+    bool loadLyricsFromFile (const juce::File& file);
+    bool reloadLyricsFromFile();
+    juce::String getLyricsFileDisplayText() const
+    {
+        return lyricsFileLabel.getText();
+    }
     int getLyricsCurrentLine() const { return lyricsEditor.getCurrentLine(); }
     int getLyricsViewPositionY() { return lyricsEditor.getViewPositionYForTest(); }
     juce::Rectangle<int> getLyricsBounds() const { return lyricsEditor.getBounds(); }
@@ -284,14 +335,33 @@ private:
     // Lyrics (main control) + current syllable display.
     juce::Label lyricsCaption, currentLyricLabel, unknownLabel, hintLabel;
     LyricsTextEditor lyricsEditor;
-    // Follow-scroll state (v1.2.2): cached parse of the editor
-    // text, last line scrolled to, and the editing latch.
+    // Follow-scroll state: cached parse of the editor text,
+    // the view Y last observed (manual-scroll detection) and
+    // the line a manual scroll holds follow off for.
     juce::String followParsedText;
     keisoplug::ParsedLyrics followParsed;
-    int lastFollowedLine = -1;
-    bool followWasEditing = false;
+    int followObservedViewY = -1;
+    int followManualHoldLine = -2;
     juce::Label startBarLabel;
     juce::TextEditor startBarEditor;
+    juce::Label afterLyricsLabel;
+    juce::ComboBox afterLyricsBox;
+    // Last values the editor and processor agreed on
+    // (v1.3.0). flushLyricsToProcessor() pushes only what
+    // the user edited since then; if the editor still shows
+    // the synced value but the processor has a newer one
+    // (state restored after the editor opened), the editor
+    // pulls it instead of overwriting it with stale text.
+    juce::TextButton saveLyricsButton { "Save" };
+    juce::TextButton reloadLyricsButton { "Reload" };
+    juce::TextButton openLyricsButton { "Open..." };
+    juce::Label lyricsFileLabel;
+    std::unique_ptr<juce::FileChooser> lyricsFileChooser;
+    void refreshLyricsFileLabel (const juce::String& status = {});
+    juce::String syncedLyricsText;
+    juce::String syncedStartBarText;
+    keisoplug::AfterLyricsMode syncedAfterMode =
+        keisoplug::defaultAfterLyricsMode;
     juce::TextButton soundToggleButton { "Sound" };
     bool soundPanelOpen = false;
     // Engine selection lives inside the Sound panel.
