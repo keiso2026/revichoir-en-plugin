@@ -91,7 +91,7 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     addAndMakeVisible (panicButton);
 
     // --- Lyrics (main control; lines carry over bar lines) ---
-    lyricsCaption.setText ("Lyrics (| = optional reset; kana OK; left = line)",
+    lyricsCaption.setText ("Lyrics (1 line = 1 bar; empty line = carry over; kana OK)",
                            juce::dontSendNotification);
     lyricsCaption.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
     addAndMakeVisible (lyricsCaption);
@@ -185,7 +185,7 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     unknownLabel.setColour (juce::Label::textColourId,
                             juce::Colour (0xffe08a8a));
     addAndMakeVisible (unknownLabel);
-    hintLabel.setText ("View follows playback; kana: 1 mora = 1 note.",
+    hintLabel.setText ("1 line = 1 bar; empty line carries over. Kana: 1 mora = 1 note.",
                        juce::dontSendNotification);
     hintLabel.setFont (juce::FontOptions (11.5f));
     hintLabel.setColour (juce::Label::textColourId, juce::Colours::grey);

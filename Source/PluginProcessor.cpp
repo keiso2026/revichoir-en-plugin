@@ -514,6 +514,8 @@ void ReviChoirENAudioProcessor::setLyricsText (const juce::String& text)
     lyricLineIndex.store (0);
     lyricSyllableIndex.store (0);
     lyricSyncPending.store (true); // re-anchor at next note
+    lyricSyncCaptured.store (false);
+    lyricWaitUntilBarIndex.store (-9999);
     lyricGapSkipArmed.store (false);
     lyricBeyondLyrics.store (false);
     afterLyricsIndex = 0;
@@ -533,6 +535,8 @@ void ReviChoirENAudioProcessor::setLyricsStartBar (int bar)
     lyricLineIndex.store (0);
     lyricSyllableIndex.store (0);
     lyricSyncPending.store (true);
+    lyricSyncCaptured.store (false);
+    lyricWaitUntilBarIndex.store (-9999);
     lyricGapSkipArmed.store (false);
     lyricBeyondLyrics.store (false);
     afterLyricsIndex = 0;
@@ -644,6 +648,19 @@ void ReviChoirENAudioProcessor::updateTransportForBlock()
         {
             lyricSyncPending.store (true);
             lyricGapSkipArmed.store (false);
+            // Mid-bar start (v1.4.0): capture where the sync
+            // landed. If playback starts (or a loop/seek
+            // lands) in the middle of a bar, notes stay
+            // silent until the next bar head; starting at
+            // the bar head sings at once even when the first
+            // note is later in the bar (pickup). A jump while
+            // stopped does not wait: pressing play re-captures
+            // on the playing edge.
+            lyricSyncCaptured.store (true);
+            lyricWaitUntilBarIndex.store (
+                playing && keisoplug::lyricMidBarStart (ppq, beatsPerBar)
+                    ? keisoplug::lyricBarIndex (ppq, beatsPerBar) + 1
+                    : -9999);
         }
         lastTransportPpq = ppq;
         lastTransportPlaying = playing;
@@ -656,6 +673,39 @@ void ReviChoirENAudioProcessor::updateTransportForBlock()
     followTransportPlaying.store (playing);
     followTransportPpq.store (ppq);
     followBeatsPerBar.store (transportBeatsPerBar);
+}
+
+void ReviChoirENAudioProcessor::singSilentNote (
+    int note, const juce::String& display, const juce::String& word)
+{
+    // The note does not sound (Silence after-lyrics mode,
+    // or waiting for the next bar after a mid-bar start).
+    // Any lyric note still sounding is released (its pending
+    // coda still sings, as at a normal note-off, then
+    // silence), and this note is held as Silent so a chord
+    // join stays silent and its note-off releases nothing.
+    for (int i = 0; i < heldLyricCount; ++i)
+        if (heldLyricKinds[i] == HeldKind::Sounding)
+        {
+            dsp.noteOff (heldLyricNotes[i]);
+            heldLyricKinds[i] = HeldKind::Released;
+        }
+    if (retriggeredSoundingNote >= 0)
+    {
+        dsp.noteOff (retriggeredSoundingNote);
+        retriggeredSoundingNote = -1;
+    }
+    if (heldLyricCount < 32)
+    {
+        heldLyricNotes[heldLyricCount] = note;
+        heldLyricKinds[heldLyricCount] = HeldKind::Silent;
+        ++heldLyricCount;
+    }
+    lastArticulationSample = sampleCounter;
+    lastArticulationSilent = true;
+    const juce::ScopedLock lock (lyricDisplayLock);
+    lastSungWord = word;
+    currentLyricDisplay = display;
 }
 
 void ReviChoirENAudioProcessor::singAfterLyricsNote (int note,
@@ -686,27 +736,7 @@ void ReviChoirENAudioProcessor::singAfterLyricsNote (int note,
     };
     if (mode == keisoplug::AfterLyricsMode::Silence)
     {
-        // The note does not sound. Any lyric note still
-        // sounding is released (its pending coda still sings,
-        // as at a normal note-off, then silence), and this
-        // note is held as Silent so a chord join stays silent
-        // and its note-off releases nothing.
-        for (int i = 0; i < heldLyricCount; ++i)
-            if (heldLyricKinds[i] == HeldKind::Sounding)
-            {
-                dsp.noteOff (heldLyricNotes[i]);
-                heldLyricKinds[i] = HeldKind::Released;
-            }
-        if (retriggeredSoundingNote >= 0)
-        {
-            dsp.noteOff (retriggeredSoundingNote);
-            retriggeredSoundingNote = -1;
-        }
-        addHeld (HeldKind::Silent);
-        lastArticulationSilent = true;
-        const juce::ScopedLock lock (lyricDisplayLock);
-        lastSungWord = "(silence)";
-        currentLyricDisplay = "After lyrics: silence";
+        singSilentNote (note, "After lyrics: silence", "(silence)");
         return;
     }
     const auto syl = keisoplug::afterLyricsSyllable (mode,
@@ -761,8 +791,15 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
         }
     };
     // Chord: notes arriving together sing the same syllable
-    // (and stay silent together after a Silence note).
-    if (heldLyricCount > 0
+    // (and stay silent together after a Silence note). The
+    // first note at/after the mid-bar-start wait target is
+    // not a chord join even if a silent wait note is held.
+    const bool waitTargetReached = transportKnown
+        && lyricWaitUntilBarIndex.load() != -9999
+        && keisoplug::lyricBarIndex (transportPpq,
+                                     transportBeatsPerBar)
+               >= lyricWaitUntilBarIndex.load();
+    if (heldLyricCount > 0 && ! waitTargetReached
         && now - lastArticulationSample <= (std::int64_t) (0.030 * currentSampleRate))
     {
         if (lastArticulationSilent)
@@ -789,6 +826,45 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
     int totalSyllables = 0;
     for (const auto& l : parsed->lines)
         totalSyllables += (int) l.syllables.size();
+    int lineIndex = lyricLineIndex.load();
+    int syllableIndex = lyricSyllableIndex.load();
+    const int barIndex = transportKnown
+        ? (int) std::floor (transportPpq / transportBeatsPerBar + 1.0e-6)
+        : -9999;
+    const bool gapOver300 = heldLyricCount == 0 && lastNoteOffSample >= 0
+        && now - lastNoteOffSample
+               > (std::int64_t) (0.300 * currentSampleRate);
+
+    // Mid-bar start wait (v1.4.0): a sync that landed in
+    // the middle of a bar (playback start / loop fold-back /
+    // seek, captured in updateTransportForBlock) keeps
+    // notes silent - no melisma vowel either - until the
+    // next bar head, where the sync below anchors to that
+    // bar's line. A lyrics/start-bar edit during
+    // playback has no captured position, so it is judged
+    // from the current position the same way. Sync stays
+    // pending while waiting; a note held across the bar
+    // head does not start singing until re-struck.
+    if (lyricSyncPending.load() && transportKnown && transportPlaying)
+    {
+        int waitUntil = lyricWaitUntilBarIndex.load();
+        if (waitUntil == -9999 && ! lyricSyncCaptured.load()
+            && keisoplug::lyricMidBarStart (transportPpq,
+                                            transportBeatsPerBar))
+        {
+            waitUntil = barIndex + 1;
+            lyricWaitUntilBarIndex.store (waitUntil);
+        }
+        if (waitUntil != -9999 && barIndex < waitUntil)
+        {
+            singSilentNote (note, "Waiting for next bar", "(waiting)");
+            lyricLastNoteBarIndex = barIndex;
+            return;
+        }
+        if (waitUntil != -9999)
+            lyricWaitUntilBarIndex.store (-9999);
+    }
+
     if (totalSyllables == 0)
     {
         // No lyrics at all counts as already past the end
@@ -804,49 +880,60 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
             singAfterLyricsNote (note, velocity, numLines - 1);
         return;
     }
-    int lineIndex = lyricLineIndex.load();
-    int syllableIndex = lyricSyllableIndex.load();
-    const int barIndex = transportKnown
-        ? (int) std::floor (transportPpq / transportBeatsPerBar + 1.0e-6)
-        : -9999;
-    const bool gapOver300 = heldLyricCount == 0 && lastNoteOffSample >= 0
-        && now - lastNoteOffSample
-               > (std::int64_t) (0.300 * currentSampleRate);
 
-    // Section for a bar offset, honouring "||" multi-bar
-    // sections (shared with the editor display, v1.2.2).
-    auto sectionForBarOffset = [&] (int barOffset, bool headOnly) -> int
+    // One line = one bar (v1.4.0): the line for a bar is
+    // simply its offset from the start bar. Anchoring to an
+    // empty line (sync landing there) starts at the head of
+    // the previous lyric line, whose leftover syllables that
+    // empty bar exists to carry; with no previous lyric line
+    // (intro empty lines) the position stays on the empty
+    // line and notes wait silently until a lyric line.
+    auto lineHasSyllables = [&] (int li)
     {
-        return keisoplug::lyricSectionForBarOffset (*parsed, barOffset,
-                                                    headOnly);
+        return li >= 0 && li < numLines
+            && ! parsed->lines[(size_t) li].syllables.empty();
+    };
+    auto anchorLineForBar = [&] (int lineForBar)
+    {
+        if (lineHasSyllables (lineForBar))
+            return lineForBar;
+        for (int li = lineForBar - 1; li >= 0; --li)
+            if (lineHasSyllables (li))
+                return li;
+        return lineForBar;
     };
 
     // Sync rule (only on discontinuous transport jumps, flagged
     // by updateTransportForBlock, or after a lyrics/start-bar
-    // edit): re-anchor to the current bar's line head. Starting
-    // mid-bar sings that line from its first syllable; which
-    // note of the bar it is is not estimated. Before the start
-    // bar the note is melisma and sync stays pending.
+    // edit): re-anchor to the current bar's line head. A
+    // mid-bar landing waits for the next bar head first
+    // (above); which note of the bar it is, is not
+    // estimated. Before the start bar sync stays pending.
     if (lyricSyncPending.load() && transportKnown)
     {
         const int lineForBar = barIndex - (lyricsStartBar.load() - 1);
         if (lineForBar < 0)
         {
-            dsp.noteOnMelisma (note, velocity);
-            lastArticulationSample = now;
-            lastArticulationSilent = false;
-            addHeld();
+            if (sungSyllableCount.load() == 0)
+                singSilentNote (note, "Before start bar", "(silence)");
+            else
+            {
+                dsp.noteOnMelisma (note, velocity);
+                lastArticulationSample = now;
+                lastArticulationSilent = false;
+                addHeld();
+            }
             return;
         }
-        // Starting playback past the last section ("|") or
-        // line (no "|", one line per bar): non-Loop modes
-        // sing the after-lyrics behaviour instead of wrapping
-        // to the first lyric (v1.3.0).
-        const int totalSpan = parsed->hasBarMarkers
-            ? keisoplug::lyricTotalBarSpan (*parsed) : numLines;
-        if (! loopAfter && lineForBar >= totalSpan)
+        // Starting playback past the last line: non-Loop
+        // modes sing the after-lyrics behaviour instead of
+        // wrapping to the first lyric (v1.3.0). Trailing
+        // empty lines are real carry-over bars, so they are
+        // inside the lyrics range here.
+        if (! loopAfter && lineForBar >= numLines)
         {
             lyricSyncPending.store (false);
+            lyricSyncCaptured.store (false);
             lyricBeyondLyrics.store (true);
             lyricExhaustedBarIndex = -9999;
             lyricLastNoteBarIndex = barIndex;
@@ -855,42 +942,51 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
         }
         lyricBeyondLyrics.store (false);
         afterLyricsIndex = 0;
-        lineIndex = sectionForBarOffset (lineForBar, false);
+        lineIndex = anchorLineForBar (loopAfter
+                                          ? lineForBar % numLines
+                                          : lineForBar);
         syllableIndex = 0;
         lyricSyncPending.store (false);
+        lyricSyncCaptured.store (false);
         lyricGapSkipArmed.store (false);
         lyricExhaustedBarIndex = -9999;
         lyricLastNoteBarIndex = barIndex;
     }
-    else if (parsed->hasBarMarkers && transportKnown && transportPlaying
+    else if (transportKnown && transportPlaying
              && lyricLastNoteBarIndex != -9999
              && barIndex != lyricLastNoteBarIndex)
     {
-        // Bar head crossed during continuous playback: align
-        // to this bar's "|" section head, discarding any
-        // syllables left in the previous section. Sections
-        // map to successive bars from the start bar. Past the
-        // last section, Loop wraps to the first; the other
-        // modes switch to the after-lyrics behaviour and stay
-        // there until a sync lands back inside (v1.3.0).
+        // Bar head crossed during continuous playback. A bar
+        // whose line has lyrics always starts at that line's
+        // first syllable, discarding any leftover. An empty
+        // line's bar keeps the stream position, so leftover
+        // syllables carry over. Past the last line, Loop
+        // wraps to the first line; the other modes switch to
+        // the after-lyrics behaviour and stay there until a
+        // sync lands back inside (v1.3.0).
         const int lineForBar = barIndex - (lyricsStartBar.load() - 1);
-        if (! loopAfter && lineForBar >= keisoplug::lyricTotalBarSpan (*parsed))
+        if (! loopAfter && lineForBar >= numLines)
         {
             lyricBeyondLyrics.store (true);
             lyricExhaustedBarIndex = -9999;
             singAfterLyricsNote (note, velocity, numLines - 1);
             return;
         }
-        const int section = lineForBar >= 0
-            ? sectionForBarOffset (lineForBar, true) : -1;
-        if (section >= 0)
+        if (lineForBar >= 0)
         {
+            const int target = loopAfter ? lineForBar % numLines
+                                         : lineForBar;
             lyricBeyondLyrics.store (false);
             afterLyricsIndex = 0;
-            lineIndex = section;
-            syllableIndex = 0;
-            lyricGapSkipArmed.store (false);
-            lyricExhaustedBarIndex = -9999;
+            if (lineHasSyllables (target))
+            {
+                lineIndex = target;
+                syllableIndex = 0;
+                lyricGapSkipArmed.store (false);
+                lyricExhaustedBarIndex = -9999;
+            }
+            // Empty line: keep (lineIndex, syllableIndex) so
+            // the leftover syllables sing in this bar.
         }
     }
     else if (lyricSyncPending.load())
@@ -901,12 +997,14 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
         lineIndex = 0;
         syllableIndex = 0;
         lyricSyncPending.store (false);
+        lyricSyncCaptured.store (false);
+        lyricWaitUntilBarIndex.store (-9999);
         lyricGapSkipArmed.store (false);
         lyricExhaustedBarIndex = -9999;
     }
 
     // Already past the lyrics (continuous playback beyond
-    // the last section, or the mode was switched while
+    // the last line, or the mode was switched while
     // there): every note follows the after-lyrics mode.
     // Switching to Loop here wraps to the first syllable.
     if (lyricBeyondLyrics.load())
@@ -924,8 +1022,12 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
     }
 
     // Stream helpers. Position (line, syllable) is the next
-    // syllable to sing; lines are only a visual grouping and
-    // syllables carry over bar lines during continuous play.
+    // syllable to sing. During playback it never advances
+    // into a later line on its own: a line's leftover
+    // syllables sing in the following empty line's bar, and
+    // the bar-head alignment above resets to a lyric line's
+    // head. Without transport (or stopped, keyboard check)
+    // the stream simply flows line by line.
     auto syllableAt = [&] (int li, int si) -> const keisoplug::LyricSyllable*
     {
         if (li < 0 || li >= numLines)
@@ -933,8 +1035,11 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
         const auto& v = parsed->lines[(size_t) li].syllables;
         return si >= 0 && si < (int) v.size() ? &v[(size_t) si] : nullptr;
     };
-    // Advance past empty lines / line ends. Returns false when
-    // the stream is exhausted (position left at the end).
+    // Whether a syllable is ready at the current position.
+    // During playback the position stays put at a line end
+    // (extra notes melisma / wait for the bar head, where
+    // alignment decides); otherwise it advances past empty
+    // lines and line ends. Returns false when exhausted.
     auto normalize = [&] () -> bool
     {
         int guard = 0;
@@ -945,8 +1050,8 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
             if (syllableIndex
                 < (int) parsed->lines[(size_t) lineIndex].syllables.size())
                 return true;
-            if (parsed->hasBarMarkers && transportKnown && transportPlaying)
-                return false; // section done: wait for the bar head
+            if (transportKnown && transportPlaying)
+                return false; // line done: wait for the bar head
             ++lineIndex;
             syllableIndex = 0;
         }
@@ -969,27 +1074,34 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
 
     if (! normalize())
     {
-        // Lyrics exhausted. Inside a "|" section during
-        // playback, extra notes are melisma until the bar
-        // head (unchanged in every mode; past the last
-        // section the bar-head handling above switches to
-        // the after-lyrics behaviour). Otherwise Loop keeps
-        // the old rule (melisma in the same phrase, wrap
-        // after a >300 ms gap or in a later bar) and the
-        // other modes sing the after-lyrics behaviour from
-        // the first note past the end (v1.3.0).
+        // No syllable ready. During playback, extra notes
+        // are melisma until the bar head (unchanged in every
+        // mode; past the last line the bar-head handling
+        // above switches to the after-lyrics behaviour) -
+        // or silent when nothing has sung yet (intro empty
+        // lines), so an intro does not hum a plain vowel.
+        // Otherwise Loop keeps the old rule (melisma in the
+        // same phrase, wrap after a >300 ms gap or in a
+        // later bar) and the other modes sing the
+        // after-lyrics behaviour from the first note past
+        // the end (v1.3.0).
         const bool laterBar = transportKnown
             && lyricExhaustedBarIndex != -9999
             && barIndex > lyricExhaustedBarIndex;
-        if (parsed->hasBarMarkers && transportKnown && transportPlaying)
+        if (transportKnown && transportPlaying)
         {
-            dsp.noteOnMelisma (note, velocity);
             lyricLineIndex.store (lineIndex);
             lyricSyllableIndex.store (syllableIndex);
             lyricLastNoteBarIndex = barIndex;
-            lastArticulationSample = now;
-            lastArticulationSilent = false;
-            addHeld();
+            if (sungSyllableCount.load() == 0)
+                singSilentNote (note, "Empty line", "(silence)");
+            else
+            {
+                dsp.noteOnMelisma (note, velocity);
+                lastArticulationSample = now;
+                lastArticulationSilent = false;
+                addHeld();
+            }
             return;
         }
         if (! loopAfter)
@@ -1022,7 +1134,12 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
     // A gap of more than 300 ms since the last note-off skips
     // the rest of the current word (user rule): the next note
     // starts the next word even if syllables remain. The word
-    // may continue across a line break (hyphen split).
+    // may continue across a line break (hyphen split). This
+    // runs after the bar-head alignment and gap-skip is
+    // disarmed by every alignment/sync, so it can never
+    // skip into a line whose head reset just happened; at a
+    // line end during playback it only reaches the melisma
+    // path below, never the next line early.
     if (gapOver300 && lyricGapSkipArmed.load())
     {
         // Previous stream syllable (the one just sung).
@@ -1048,8 +1165,7 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
                 advanceOne();
             }
             if (! normalize()
-                && ! (parsed->hasBarMarkers && transportKnown
-                      && transportPlaying))
+                && ! (transportKnown && transportPlaying))
             {
                 if (! loopAfter)
                 {
@@ -1068,8 +1184,8 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
 
     if (syllableAt (lineIndex, syllableIndex) == nullptr)
     {
-        // At a section end (gap-skip crossed it): melisma
-        // until the bar head aligns to the next section.
+        // At a line end (gap-skip crossed it): melisma
+        // until the bar head aligns to the next line.
         dsp.noteOnMelisma (note, velocity);
         lyricLineIndex.store (lineIndex);
         lyricSyllableIndex.store (syllableIndex);
@@ -1135,6 +1251,8 @@ void ReviChoirENAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
     lyricLineIndex.store (0);
     lyricSyllableIndex.store (0);
     lyricSyncPending.store (true);
+    lyricSyncCaptured.store (false);
+    lyricWaitUntilBarIndex.store (-9999);
     lyricGapSkipArmed.store (false);
     lyricBeyondLyrics.store (false);
     afterLyricsIndex = 0;

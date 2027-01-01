@@ -10,12 +10,14 @@
 // in Japanese before the English dictionary grows).
 //
 // The keyswitch phoneme input of v1.0.x is retired: the user
-// types English lyrics and each melody note sings the next
-// syllable. Syllables carry over bar lines as one stream;
-// "|" is a bar-line marker: the sections it separates map to
-// successive bars and re-align at each bar head. Newlines are
-// only a visual grouping; "||" lets a section span two bars
-// (a word carried over the bar line, written whole). The
+// types lyrics and each melody note sings the next syllable.
+// Simple rule (v1.4.0, user-approved): one text line = one
+// bar. A lyric that crosses a bar line is written whole on
+// its line and the next line is left empty; that empty
+// line's bar sings the leftover syllables. At the head of a
+// bar whose line has lyrics, singing always starts at that
+// line's first syllable (leftovers are discarded). "|"
+// from older lyrics is read as whitespace. The
 // built-in dictionary is deliberately tiny for this trial:
 // only the words of the bundled sample song (Amazing Grace,
 // verse 1); syllable splitting lives in the dictionary, so no
@@ -49,17 +51,19 @@ struct LyricLine
 
 struct ParsedLyrics
 {
-    // Stream units: "|" sections when bar markers are present,
-    // otherwise text lines (visual grouping only).
+    // One text line = one bar (v1.4.0 simple rule): line i
+    // belongs to the bar Start bar + i, empty lines included
+    // (an empty line's bar sings the previous line's leftover
+    // syllables). A single trailing newline is only a line
+    // terminator; further trailing empty lines are real
+    // carry-over bars. "|" from older lyrics is read as
+    // whitespace and otherwise ignored.
     std::vector<LyricLine> lines;
-    // Bars each section spans ("||" = previous section spans
-    // two bars, for a word carried over the bar line).
-    std::vector<int> sectionBarSpans;
-    // Text line (0-based) where each section's first content
-    // sits, for the editor's playback follow-scroll and gutter
-    // highlight (v1.2.2). Display only; parsing is unchanged.
+    // Text line (0-based) of each line, for the editor's
+    // playback follow-scroll and gutter highlight. With the
+    // one-line-one-bar rule this is the identity mapping,
+    // kept so the editor code does not special-case it.
     std::vector<int> sectionTextLines;
-    bool hasBarMarkers = false;
     juce::StringArray unknownWords;
 };
 
@@ -78,7 +82,7 @@ enum { I, IH, EI, EH, AE, AH, AW, OU, UH, OO, U2, SCHWA };
 // not reorder.
 enum class AfterLyricsMode
 {
-    Loop = 0,    // wrap to the first syllable / section
+    Loop = 0,    // wrap to the first line
     Silence = 1, // notes after the lyrics do not sound
     LaLaLa = 2,  // every later note sings the ra syllable
     DoReMi = 3   // do re mi fa so la shi, cycling
@@ -124,25 +128,27 @@ inline LyricSyllable afterLyricsSyllable (AfterLyricsMode mode, int index)
 
 inline juce::String defaultLyricsText()
 {
-    // Amazing Grace verse 1 (3/4), "|" at each bar line.
-    // "amazing" is written whole: its 3 syllables carry over
-    // bars 1-2 (pickup + bar 2), so its section spans two
-    // bars ("||"). Every later section is one bar of two
-    // notes; the final "see" bar has an extra melisma note.
-    return "amazing ||\n"
-           "grace how |\n"
-           "sweet the |\n"
-           "sound that |\n"
-           "saved a |\n"
-           "wretch like |\n"
-           "me I |\n"
-           "once was |\n"
-           "lost but |\n"
-           "now am |\n"
-           "found was |\n"
-           "blind but |\n"
-           "now I |\n"
-           "see |";
+    // Amazing Grace verse 1 (3/4), one line per bar.
+    // "amazing" is written whole on the bar-1 line: its 3
+    // syllables carry over bars 1-2 (pickup + bar 2), so
+    // the bar-2 line is empty. Every later line is one bar
+    // of two notes; the final "see" bar has an extra
+    // melisma note.
+    return "amazing\n"
+           "\n"
+           "grace how\n"
+           "sweet the\n"
+           "sound that\n"
+           "saved a\n"
+           "wretch like\n"
+           "me I\n"
+           "once was\n"
+           "lost but\n"
+           "now am\n"
+           "found was\n"
+           "blind but\n"
+           "now I\n"
+           "see";
 }
 
 namespace lyricdetail
@@ -505,54 +511,36 @@ inline void appendKanaRun (LyricLine& line, const juce::String& run,
 }
 } // namespace lyricdetail
 
-inline ParsedLyrics parseLyrics (const juce::String& text)
+inline ParsedLyrics parseLyrics (const juce::String& textIn)
 {
     ParsedLyrics parsed;
-    parsed.hasBarMarkers = text.containsChar ('|');
-    // Segments with their character offset in the source text,
-    // so each section can report the text line it starts on
-    // (display follow, v1.2.2). Splitting mirrors the previous
-    // fromTokens / fromLines behaviour exactly.
-    struct Segment { juce::String text; int offset; };
-    std::vector<Segment> segments;
+    // "|" is retired (v1.4.0): read it as whitespace so
+    // lyrics written for the old "|" rule still sing,
+    // line by line, instead of breaking.
+    const auto text = textIn.replace ("|", " ");
+    // One text line = one bar. Split into lines, keeping
+    // empty lines (intro / carry-over bars); a single
+    // trailing newline is only a terminator, further
+    // trailing empty lines are real bars.
+    std::vector<juce::String> lineTexts;
     {
-        const auto separator = parsed.hasBarMarkers ? '|' : '\n';
         int start = 0;
         for (int i = 0; i <= text.length(); ++i)
         {
-            if (i == text.length() || text[i] == separator)
+            if (i == text.length() || text[i] == '\n')
             {
                 auto seg = text.substring (start, i);
-                if (! parsed.hasBarMarkers && seg.endsWithChar ('\r'))
-                    seg = seg.dropLastCharacters (1); // fromLines parity
-                segments.push_back ({ seg, start });
+                if (seg.endsWithChar ('\r'))
+                    seg = seg.dropLastCharacters (1); // CRLF
+                lineTexts.push_back (seg);
                 start = i + 1;
             }
         }
-        // A trailing "|" / newline does not add an extra empty
-        // bar / line.
-        while (segments.size() > 1
-               && segments.back().text.trim().isEmpty())
-            segments.pop_back();
+        if (text.endsWithChar ('\n') && lineTexts.size() > 1)
+            lineTexts.pop_back(); // terminator, not a bar
     }
-    auto textLineAt = [&text] (int offset)
+    for (const auto& lineText : lineTexts)
     {
-        int line = 0;
-        for (int i = 0; i < offset && i < text.length(); ++i)
-            if (text[i] == '\n')
-                ++line;
-        return line;
-    };
-    for (const auto& segment : segments)
-    {
-        const auto& lineText = segment.text;
-        if (parsed.hasBarMarkers && lineText.trim().isEmpty()
-            && ! parsed.lines.empty())
-        {
-            // "||": the previous section spans one more bar.
-            parsed.sectionBarSpans.back() += 1;
-            continue;
-        }
         LyricLine line;
         auto tokens = juce::StringArray::fromTokens (lineText, " \t\r\n", "");
         tokens.removeEmptyStrings();
@@ -618,44 +606,24 @@ inline ParsedLyrics parseLyrics (const juce::String& text)
                 ++wordIndex;
             }
         }
+        parsed.sectionTextLines.push_back ((int) parsed.lines.size());
         parsed.lines.push_back (std::move (line));
-        parsed.sectionBarSpans.push_back (1);
-        // Text line of the section's first non-whitespace
-        // character (a section may begin with a newline, e.g.
-        // "amazing ||\ngrace how |": grace is on the next line).
-        int firstContent = segment.offset;
-        while (firstContent < segment.offset + lineText.length()
-               && juce::CharacterFunctions::isWhitespace (text[firstContent]))
-            ++firstContent;
-        parsed.sectionTextLines.push_back (textLineAt (firstContent));
     }
     if (parsed.lines.empty())
     {
         parsed.lines.push_back (LyricLine {});
-        parsed.sectionBarSpans.push_back (1);
         parsed.sectionTextLines.push_back (0);
     }
     return parsed;
 }
 
-// Bar number at the start of each TEXT line, for the editor
-// gutter (v1.2.1): startBar plus the number of "|" markers in
-// all previous lines ("|" = one bar, "||" = two, several "|"
-// on one line advance that many bars). Lines without "|" do
-// not advance the bar, so consecutive lines may repeat the
-// same number; empty lines count as lines. A trailing newline
-// yields a final empty line, matching the editor. Display
-// only: parsing and sync are unchanged.
+// Bar number of each TEXT line, for the editor gutter:
+// Start bar + line index, empty lines included. With the
+// one-line-one-bar rule (v1.4.0) this is the actual bar
+// each line belongs to, not just a display number.
 inline std::vector<int> lyricLineStartBars (const juce::String& text,
                                             int startBar)
 {
-    // Display only (v1.2.3): the gutter number is simply
-    // Start bar + line index - one number per text line,
-    // empty lines included, whether or not the line has a
-    // "|". "|" is an OPTIONAL forced-reset / section-sync
-    // marker for the singing stream, not something every
-    // line must carry, so it does not enter the numbering
-    // (the default lyrics therefore number 1, 2, 3, ...).
     std::vector<int> bars;
     int line = 0;
     bars.push_back (startBar);
@@ -665,56 +633,51 @@ inline std::vector<int> lyricLineStartBars (const juce::String& text,
     return bars;
 }
 
-// Total bars the "|" sections span ("||" counts two).
-inline int lyricTotalBarSpan (const ParsedLyrics& parsed)
+// Mid-bar playback start (v1.4.0, user request): when
+// playback (or a loop fold-back / seek) starts in the
+// middle of a bar, singing that bar's line from its
+// first syllable misaligns every following syllable, so
+// the plugin stays silent for the rest of the bar and
+// starts at the next bar head instead. The tolerance
+// absorbs a host reporting the first block a little past
+// the bar head: 0.1 beat is 50 ms at 120 BPM, well above
+// one 512-1024 sample block's advance at ordinary tempos
+// and buffer sizes, and well below a 16th note (0.25
+// beat), so a start on the second 16th still counts as
+// mid-bar. The decision uses the ppq captured when the
+// sync was flagged, not the first note's ppq, so starting
+// at the bar head with the first note later in the bar
+// (a pickup) still sings immediately.
+inline constexpr double lyricBarHeadToleranceBeats = 0.1;
+inline double lyricBarPhase (double ppqPosition, double beatsPerBar)
 {
-    int totalSpan = 0;
-    for (int i = 0; i < (int) parsed.lines.size(); ++i)
-        totalSpan += i < (int) parsed.sectionBarSpans.size()
-            ? juce::jmax (1, parsed.sectionBarSpans[(size_t) i]) : 1;
-    return totalSpan;
+    const double beats = juce::jmax (0.25, beatsPerBar);
+    const double bar = std::floor (ppqPosition / beats + 1.0e-6);
+    return ppqPosition - bar * beats;
+}
+inline bool lyricMidBarStart (double ppqPosition, double beatsPerBar)
+{
+    return lyricBarPhase (ppqPosition, beatsPerBar)
+        > lyricBarHeadToleranceBeats;
+}
+inline int lyricBarIndex (double ppqPosition, double beatsPerBar)
+{
+    return (int) std::floor (ppqPosition
+                             / juce::jmax (0.25, beatsPerBar) + 1.0e-6);
 }
 
-// Section for a bar offset from the start bar, honouring
-// "||" multi-bar sections and wrapping after the last
-// section. headOnly returns -1 when the bar falls inside a
-// multi-bar section (not at a section head). This is the
-// exact mapping the processor's sync / bar-head alignment
-// uses, shared here so the editor display cannot drift.
-inline int lyricSectionForBarOffset (const ParsedLyrics& parsed,
-                                     int barOffset, bool headOnly)
-{
-    const int numLines = (int) parsed.lines.size();
-    const int totalSpan = lyricTotalBarSpan (parsed);
-    if (totalSpan <= 0)
-        return 0;
-    int pos = ((barOffset % totalSpan) + totalSpan) % totalSpan;
-    for (int i = 0; i < numLines; ++i)
-    {
-        const int span = i < (int) parsed.sectionBarSpans.size()
-            ? juce::jmax (1, parsed.sectionBarSpans[(size_t) i]) : 1;
-        if (pos < span)
-            return headOnly && pos != 0 ? -1 : i;
-        pos -= span;
-    }
-    return 0;
-}
-
-// Section to show as "current" in the editor (v1.2.2 follow
+// Line to show as "current" in the editor (v1.2.2 follow
 // scroll + gutter highlight), or -1 for none. While the DAW
-// transport is playing, the current position is derived
-// from the transport bar (so the view advances at bar heads
-// even in rests, and loop / seek jumps are followed); before
-// the start bar there is none. With "|" markers the explicit
-// section sync wins; without them it is one line per bar
-// from the start bar ("|" is an optional forced-reset
-// marker). Past the last line / section the display stays
-// on the last line in EVERY after-lyrics mode, Loop
-// included (v1.3.0, user instruction: never jump back to
-// an unrelated line number; only the singing wraps in
-// Loop). Otherwise
-// (no transport / stopped) it is the section of the last
-// sung syllable, once anything has sung.
+// transport is playing, the current line is the transport
+// bar's line (one line = one bar, so the view advances at
+// bar heads even in rests, and loop / seek jumps are
+// followed); before the start bar there is none. Past the
+// last line the display stays on the last line in EVERY
+// after-lyrics mode, Loop included (user instruction:
+// never jump back to an unrelated line number; only the
+// singing wraps in Loop). Otherwise (no transport /
+// stopped) it is the line of the last sung syllable, once
+// anything has sung.
 inline int lyricCurrentSection (const ParsedLyrics& parsed,
                                 bool transportKnown, bool playing,
                                 double ppqPosition, double beatsPerBar,
@@ -733,20 +696,9 @@ inline int lyricCurrentSection (const ParsedLyrics& parsed,
         if (barOffset < 0)
             return -1;
         juce::ignoreUnused (afterMode); // display clamps in all modes
-        if (parsed.hasBarMarkers)
-        {
-            // "|" present: the explicit section sync wins.
-            if (barOffset >= lyricTotalBarSpan (parsed))
-                return (int) parsed.lines.size() - 1;
-            return lyricSectionForBarOffset (parsed, barOffset, false);
-        }
-        // No "|": one line per bar from the start bar, so
-        // follow-scrolling and the gutter highlight advance
-        // through rest bars too (v1.2.3). parsed.lines are
-        // the text lines here.
         if (barOffset >= (int) parsed.lines.size())
             return (int) parsed.lines.size() - 1;
-        return barOffset % (int) parsed.lines.size();
+        return barOffset;
     }
     if (sungSyllableCount > 0)
         return juce::jlimit (0, (int) parsed.lines.size() - 1,
@@ -754,7 +706,7 @@ inline int lyricCurrentSection (const ParsedLyrics& parsed,
     return -1;
 }
 
-// Text line (0-based) a section starts on, clamped.
+// Text line (0-based) of a line index, clamped.
 inline int lyricSectionTextLine (const ParsedLyrics& parsed, int section)
 {
     if (section < 0 || parsed.sectionTextLines.empty())

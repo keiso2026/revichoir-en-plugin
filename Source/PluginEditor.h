@@ -65,11 +65,9 @@ private:
 // reserves it, so the window stays 940 and text editing,
 // selection, copy/paste and IME behave exactly as in a stock
 // TextEditor (the numbers are painted, never part of the
-// text). Each number is the DAW bar at that line's start
-// (keisoplug::lyricLineStartBars); a line repeating the
-// previous line's bar (no "|" since) is drawn dimmer. The
-// The number is Start bar + line index (v1.2.3): "|" is an
-// optional forced-reset marker and does not affect it.
+// text). Each number is Start bar + line index, which with
+// the one-line-one-bar rule (v1.4.0) is the DAW bar that
+// line belongs to (keisoplug::lyricLineStartBars).
 // y position comes from the line-start caret rectangle, which
 // already includes the scroll offset and points at the first
 // display row of a wrapped line, so numbers track scrolling
@@ -257,7 +255,7 @@ public:
     void setSoundPanelOpen (bool open);
     bool isSoundPanelOpen() const { return soundPanelOpen; }
     // Playback follow (v1.2.2, reworked v1.3.0): highlights
-    // the current section's gutter number and keeps its line
+    // the current line's gutter number and keeps it
     // visible. Every timer tick re-checks visibility, so a
     // scroll missed for any reason is retried on the next
     // tick instead of being lost. Scrolling pauses only

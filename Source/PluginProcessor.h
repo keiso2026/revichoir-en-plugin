@@ -125,8 +125,8 @@ public:
     juce::StringArray getUnknownLyricWords() const;
     // Editor follow-scroll / gutter highlight (v1.2.2): the
     // last transport position seen in processBlock, plus the
-    // last sung section, so the editor can derive the current
-    // section with keisoplug::lyricCurrentSection(). Display
+    // last sung line, so the editor can derive the current
+    // line with keisoplug::lyricCurrentSection(). Display
     // only; assignment and sync are unchanged.
     struct LyricFollowState
     {
@@ -164,6 +164,8 @@ public:
     int getDebugLyricLine() const { return lyricLineIndex.load(); }
     int getDebugLyricSyllableIndex() const { return lyricSyllableIndex.load(); }
     bool getDebugBeyondLyrics() const { return lyricBeyondLyrics.load(); }
+    int getDebugWaitUntilBarIndex() const
+    { return lyricWaitUntilBarIndex.load(); }
     int getDebugHeldLyricCount() const { return heldLyricCount; }
     juce::String getDebugLastSungWord() const;
     int getDebugSungSyllableCount() const { return sungSyllableCount.load(); }
@@ -210,9 +212,16 @@ private:
     void handleLyricNoteOn (int note, float velocity);
     // Sings one after-lyrics note (Silence / La la la /
     // Do re mi; Loop never reaches here). lastSection is the
-    // final line/section index, kept as the current line so
+    // final line index, kept as the current line so
     // the gutter highlight stays on the last line.
     void singAfterLyricsNote (int note, float velocity, int lastSection);
+    // Holds one note silent (Silence after-lyrics mode and
+    // the mid-bar-start wait share this): sounding lyric
+    // notes are released, the note is held as Silent so a
+    // chord join stays silent and its note-off releases
+    // nothing.
+    void singSilentNote (int note, const juce::String& display,
+                         const juce::String& word);
     void updateTransportForBlock();
     std::shared_ptr<const keisoplug::ParsedLyrics> parsedLyricsSnapshot() const;
 
@@ -248,9 +257,20 @@ private:
     // only after a syllable was actually sung (not after sync).
     std::atomic<bool> lyricSyncPending { true };
     std::atomic<bool> lyricGapSkipArmed { false };
+    // Mid-bar start wait (v1.4.0): when a transport jump
+    // (playback start / loop fold-back / seek) lands in the
+    // middle of a bar, notes stay silent until this bar
+    // index and singing starts at its head, instead of
+    // singing the current bar's line from its first
+    // syllable out of alignment. -9999 = not waiting. The
+    // captured sync ppq distinguishes "playback started
+    // mid-bar" from "playback started at the bar head and
+    // the first note is later in the bar" (pickup).
+    std::atomic<int> lyricWaitUntilBarIndex { -9999 };
+    std::atomic<bool> lyricSyncCaptured { false };
     int lyricExhaustedBarIndex = -9999;
     int lyricLastNoteBarIndex = -9999;
-    // Playback / sync landed past the last section or line
+    // Playback / sync landed past the last line
     // in a non-Loop after-lyrics mode: notes sing the
     // after-lyrics behaviour until a sync lands back inside
     // the lyrics (v1.3.0).
