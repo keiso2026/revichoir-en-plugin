@@ -1890,7 +1890,7 @@ int main (int argc, char* argv[])
         if (editor != nullptr)
             for (auto* child : editor->getChildren())
                 if (auto* te = dynamic_cast<juce::TextEditor*> (child))
-                    if (te->getHeight() == 110)
+                    if (te->getHeight() == 288)
                         lyricsEd = te;
         check (editor != nullptr && lyricsEd != nullptr,
                "follow editor: created with lyrics editor");
@@ -2474,17 +2474,11 @@ int main (int argc, char* argv[])
         check (editor != nullptr, "editor created");
         if (editor != nullptr)
         {
-            check (editor->getWidth() == 940 && editor->getHeight() == 404,
-                   "editor size 940x404 (sound panel closed)");
-            check (editor->getLyricsBounds().getWidth() == 908
-                   && editor->getLyricsBounds().getHeight() == 110,
-                   "lyrics editor 908x110");
-            editor->setSoundPanelOpen (true);
-            check (editor->isSoundPanelOpen() && editor->getHeight() == 632,
-                   "sound panel opens to 940x632");
-            editor->setSoundPanelOpen (false);
-            check (! editor->isSoundPanelOpen() && editor->getHeight() == 404,
-                   "sound panel closes back to 940x404");
+            check (editor->getWidth() == 940 && editor->getHeight() == 560,
+                   "editor size 940x560 (left/right layout)");
+            check (editor->getLyricsBounds().getWidth() == 438
+                   && editor->getLyricsBounds().getHeight() == 288,
+                   "lyrics editor 438x288");
             int presenterCalls = 0;
             std::function<void (int)> menuCallback;
             editor->setPresetMenuPresenter (
@@ -2574,7 +2568,7 @@ int main (int argc, char* argv[])
         if (editor != nullptr)
             for (auto* child : editor->getChildren())
                 if (auto* te = dynamic_cast<juce::TextEditor*> (child))
-                    (te->getHeight() == 110 ? lyricsEd : startBarEd) = te;
+                    (te->getHeight() == 288 ? lyricsEd : startBarEd) = te;
         check (editor != nullptr && lyricsEd != nullptr && startBarEd != nullptr,
                "save: editor with lyrics + start bar fields");
         if (editor != nullptr && lyricsEd != nullptr && startBarEd != nullptr)
@@ -2856,7 +2850,7 @@ int main (int argc, char* argv[])
                 juce::TextEditor* lyricsEd = nullptr;
                 for (auto* child : editor->getChildren())
                     if (auto* te = dynamic_cast<juce::TextEditor*> (child))
-                        if (te->getHeight() == 110)
+                        if (te->getHeight() == 288)
                             lyricsEd = te;
                 if (lyricsEd != nullptr)
                 {
