@@ -85,6 +85,21 @@
   VOICE／ARTICULATION／ENSEMBLE／VIBRATOの4つの枠に
   分かれ、各枠の主なノブが大きく表示されます。
   Outputは右下に大きく表示されます
+- ポルタメント（v1.8.0）：エンジン切替の右のPortamentoを
+  ONにすると、前の音符を保持したまま次の音符を重ねて
+  入力したときに音程が滑らかに移動します（音節は通常
+  どおり発音します）。滑る時間は後の音のベロシティで
+  決まり、高いほど速く（vel 127で約30ms）、低いほど
+  ゆっくり（vel 64で約120ms、vel 1で約300ms）なります。
+  このときベロシティは時間だけに使い、音量は前の音から
+  引き継ぎます。OFF（既定）は従来どおりのクロスフェード
+  です。重なっていない音符では滑りません
+- モノフォニック（v1.8.0）：MonoをONにすると同時に鳴る
+  音程は1つだけになり、後から入った音符が優先します。
+  現在の音を離すと、まだ押さえている前の音へ戻ります
+  （音節は進みません）。OFF（既定）は従来どおり和音が
+  鳴ります。Mono＋Portamentoで単旋律を重ねて弾くと、
+  ベロシティで滑る速さをコントロールできます
 - 楽器プラグインのためONチェックボックス／バイパス／Mixはありません
 - ファクトリープリセット14種、ユーザープリセット保存／削除
   （「User: 名前」表示）、A/B比較（A→Bコピー付き、DAWプロジェクト
@@ -115,15 +130,27 @@
     （1820-1885、1859年発表）
   - Jingle Bells（120BPM、4/4、サビ）：作詞・作曲
     James Lord Pierpont（1822-1893、1857年発表）
+  - 歌い回し（v1.8.0で作り直し）：英語の歌い方に寄せて
+    音符の長さを整形しています。graceやsweetのように
+    語尾子音（コーダ）のある音節は、次の音符の約0.16秒
+    手前で音符を終えてコーダに余裕を持たせ、長い単語は
+    gra-ce、swee-tのようにハイフン分割してコーダの
+    タイミングを前に置いています。コーダのない音節は
+    次の音符へ約0.07秒（約50〜70tick）重ならせて滑らかに
+    つなぎ、フレーズの切れ目では約0.30秒早く終えて
+    ブレスの間を開けています。自分でメロディを入れる
+    ときも、滑らかにつなぎたい場所は音符を少し重ならせ、
+    コーダを聞かせたい場所は少し手前で音符を切ると
+    自然になります
 
 Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.5.0 Mac build succeeded (GitHub Actions run #9,
-artifact ReviChoirEN-macOS-v1.5.0). v1.6.0 adds hyphen
-manual syllable splitting and v1.7.0 embeds the CMUdict
-dictionary (121,727 words) plus five more sample songs;
+Status: v1.7.1 Mac build succeeded (GitHub Actions run #11,
+artifact ReviChoirEN-macOS-v1.7.1) and the voice-accumulation
+fix was confirmed in the DAW. v1.8.0 adds Portamento and
+Mono switches and reworks the sample-song phrasing;
 verified on Linux locally, waiting for ご主人様's separate
 GitHub upload / Mac build instruction.
 See SPEC.md and PROGRESS.md.
@@ -151,6 +178,8 @@ onto the full parameter range.
 | 30 | Vel Sens | 0-100 |
 | 31 | Coda Level | -24..+12 dB |
 | 32 | Diphthong | 0-100 |
+| 33 | Portamento | off / on |
+| 34 | Mono | off / on |
 | 74 | Formant | -50..+50 % |
 
 Engine and Voices are fixed when a note starts, so they have

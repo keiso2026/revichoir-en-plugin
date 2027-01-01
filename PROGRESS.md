@@ -1,5 +1,62 @@
 # ReviChoir EN 進捗メモ
 
+## 現在地（2027-01-02、v1.8.0ローカル実装・未ビルド）
+
+- v1.7.1はGitHub反映・Macビルド成功済み（Actions実行#11、
+  成果物ReviChoirEN-macOS-v1.7.1）。ご主人様が同じ曲で
+  DAW確認し、ボイスが重ならなくなったことを確認した
+  （2027-01-02未明）。
+- v1.8.0ポルタメント＋モノフォニック（2027-01-02、ご主人様の
+  指示）：エンジン切替行の右にPortamento／Mono切り替えを
+  追加（エンジンボタンは72pxに縮小、940×560維持）。
+  両方既定OFFで従来の音のまま。パラメーターは末尾追加
+  （portamento、mono。既存ID・順序・保存値不変、旧
+  プロジェクトは両方OFFで開くことをテストで確認）。
+  ファクトリープリセット14種は両方OFFを明示設定。
+  CC33＝Portamento、CC34＝Mono。
+  ポルタメントは重なった音符のときだけ滑り、時間は後の音の
+  ベロシティで決まる（30＋270×((127−v)/126)^1.585 ms、
+  95%到達。vel127で30ms、vel64で120ms、vel1で300ms、
+  実測も30／120／300ms）。レガート遷移ではベロシティは
+  時間だけに使い音量は前の音から引き継ぐ（ご主人様の選択。
+  試聴WAV3本のRMSは全て0.136で一致）。コーダ待ちキュー
+  経由でも滑る。モノはラストノート優先で、コード判定内の
+  追加音では音節を二重に進めず音程だけ移り、現在の音を
+  離すと保持中の前の音へ戻る（音節は進めない。戻る滑りは
+  戻る音の元のベロシティ、音量不変）。
+- サンプル曲6曲の歌い回し作り直し（同日、ご主人様の指摘：
+  graceやsweetのコーダが音符の終わりギリギリに聞こえる）：
+  コーダのある音節は次の音符の約0.16秒手前で音符を終え、
+  長いコーダ語はハイフン分割（gra-ce、swee-t、soun-d等）で
+  コーダ断片を前に置き、コーダのない音節は約0.07秒
+  重ならせ、フレーズ末は約0.30秒早く終えてブレスを開けた。
+  生成はTools/make_samples.pyに一本化（Amazing Grace含む。
+  make_example_midis.pyは旧生成器として注記のみ）。
+  verify_samples.py全曲OK・未知語なし。6曲ともレンダリング
+  して発音数を確認（Amazing 37、Ode 66、Twinkle 46、
+  Susanna 56、Silent Night 45、Jingle 50音節）。
+- 検証：Linux全ターゲット（VST3／Standalone／Test／
+  Capture）ビルド成功。テスト338項目中337合格、不合格は
+  PAF最悪ケースCPUのみ（共有VMで実時間の158%。VOSIMは
+  91%で合格、FOF 52%）。試聴WAVはsamples/に
+  portamento-off.wav／portamento-on-fast.wav／
+  portamento-on-slow.wav（同じフレーズ・同じ重なり演奏、
+  音量条件一致）、mono-portamento.wav（保持音への復帰）、
+  amazing-opening-old.wav／amazing-opening-new.wav
+  （冒頭8小節、旧サンプル vs 新サンプル、同じ条件）。
+  ui-capture.png再撮影・目視済み（Portamento／Mono表示
+  欠けなし、v1.8.0表示）。公開テキスト実名grep 0件、
+  商標名なし（Waveshapedの一般語のみ）。
+- 変更ファイル：CMakeLists.txt、SPEC.md、README.md、
+  PROGRESS.md、Source/PluginDSP.h、Source/PluginProcessor.h、
+  Source/PluginProcessor.cpp、Source/PluginEditor.h、
+  Source/PluginEditor.cpp、Test/TestMain.cpp、
+  Tools/make_samples.py、Tools/make_example_midis.py、
+  examples/のMIDI6本＋歌詞txt6本（新規ファイルなし）。
+  samples/*.wavとui-capture.pngはローカル確認用。
+- GitHub反映・Macビルドは別途指示待ち。DAW確認（滑りの
+  聞こえ方、Mono復帰、サンプル歌い回し）は未実施。
+
 ## 現在地（2027-01-01、v1.7.1ローカル実装・未ビルド）
 
 - v1.6.0＋v1.7.0はGitHub反映・Macビルド成功済み
