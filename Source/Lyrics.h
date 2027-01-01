@@ -657,13 +657,44 @@ inline double lyricBarPhase (double ppqPosition, double beatsPerBar)
 }
 inline bool lyricMidBarStart (double ppqPosition, double beatsPerBar)
 {
-    return lyricBarPhase (ppqPosition, beatsPerBar)
-        > lyricBarHeadToleranceBeats;
+    // A position a hair BEFORE the bar head is a bar-head
+    // start too (v1.4.1): a host can report the first
+    // playing block's ppq just short of the start position,
+    // and treating that phase (nearly a full bar) as
+    // mid-bar silenced the first note at the bar head.
+    const double phase = lyricBarPhase (ppqPosition, beatsPerBar);
+    return phase > lyricBarHeadToleranceBeats
+        && phase < juce::jmax (0.25, beatsPerBar)
+                       - lyricBarHeadToleranceBeats;
 }
 inline int lyricBarIndex (double ppqPosition, double beatsPerBar)
 {
     return (int) std::floor (ppqPosition
                              / juce::jmax (0.25, beatsPerBar) + 1.0e-6);
+}
+// Bar a note belongs to (v1.4.1): a note within the
+// tolerance before a bar head counts as that bar's note,
+// matching lyricMidBarStart above, so the first note at a
+// bar-head playback start is not filed under the previous
+// bar (whose empty line / wait state silenced it).
+inline int lyricNoteBarIndex (double ppqPosition, double beatsPerBar)
+{
+    return (int) std::floor ((ppqPosition
+                              + lyricBarHeadToleranceBeats)
+                             / juce::jmax (0.25, beatsPerBar)
+                             + 1.0e-6);
+}
+// A note's ppq from its block's ppq plus its sample offset
+// inside the block (v1.4.1): the block ppq alone files a
+// bar-head note that sits later in a block starting just
+// before the bar head under the previous bar.
+inline double lyricNotePpq (double blockPpq, int sampleOffset,
+                            double sampleRate, double bpm)
+{
+    if (sampleRate <= 0.0 || bpm <= 0.0 || sampleOffset <= 0)
+        return blockPpq;
+    return blockPpq + (double) sampleOffset / sampleRate
+                          * bpm / 60.0;
 }
 
 // Line to show as "current" in the editor (v1.2.2 follow

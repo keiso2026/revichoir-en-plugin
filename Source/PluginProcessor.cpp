@@ -596,19 +596,21 @@ ReviChoirENAudioProcessor::parsedLyricsSnapshot() const
     return parsedLyrics;
 }
 void ReviChoirENAudioProcessor::setTransportOverride (double ppq, int num,
-                                                      int den, bool playing)
+                                                      int den, bool playing,
+                                                      double bpm)
 {
     transportOverridePpq.store (ppq);
     transportOverrideNumerator.store (juce::jmax (1, num));
     transportOverrideDenominator.store (juce::jmax (1, den));
     transportOverridePlaying.store (playing);
+    transportOverrideBpm.store (bpm);
     transportOverrideSet.store (true);
 }
 
 void ReviChoirENAudioProcessor::updateTransportForBlock()
 {
     bool known = false;
-    double ppq = 0.0, beatsPerBar = 4.0;
+    double ppq = 0.0, beatsPerBar = 4.0, bpm = 120.0;
     bool playing = false;
     if (auto* playHead = getPlayHead())
     {
@@ -622,6 +624,8 @@ void ReviChoirENAudioProcessor::updateTransportForBlock()
                 if (auto sig = position->getTimeSignature())
                     beatsPerBar = (double) sig->numerator * 4.0
                                   / (double) juce::jmax (1, sig->denominator);
+                if (auto hostBpm = position->getBpm())
+                    bpm = *hostBpm;
             }
         }
     }
@@ -632,6 +636,7 @@ void ReviChoirENAudioProcessor::updateTransportForBlock()
         playing = transportOverridePlaying.load();
         beatsPerBar = (double) transportOverrideNumerator.load() * 4.0
                       / (double) transportOverrideDenominator.load();
+        bpm = transportOverrideBpm.load();
     }
     if (known)
     {
@@ -648,6 +653,13 @@ void ReviChoirENAudioProcessor::updateTransportForBlock()
         {
             lyricSyncPending.store (true);
             lyricGapSkipArmed.store (false);
+            // A fresh sync is a fresh articulation (v1.4.1):
+            // the sample counter does not advance while the
+            // host is stopped, so a silent articulation from
+            // before the stop could otherwise swallow the
+            // first note after the restart as a chord join.
+            lastArticulationSample = -1000000000;
+            lastArticulationSilent = false;
             // Mid-bar start (v1.4.0): capture where the sync
             // landed. If playback starts (or a loop/seek
             // lands) in the middle of a bar, notes stay
@@ -668,6 +680,7 @@ void ReviChoirENAudioProcessor::updateTransportForBlock()
     transportKnown = known;
     transportPpq = ppq;
     transportBeatsPerBar = juce::jmax (0.25, beatsPerBar);
+    transportBpm = bpm > 0.0 ? bpm : 120.0;
     transportPlaying = playing;
     followTransportKnown.store (known);
     followTransportPlaying.store (playing);
@@ -790,14 +803,26 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
             ++heldLyricCount;
         }
     };
+    // The note's own ppq (v1.4.1): block ppq plus the
+    // note's sample offset inside the block, converted at
+    // the host tempo. Judging by the block ppq alone filed
+    // a bar-head note in a block starting just before the
+    // bar head under the previous bar, and that bar's wait
+    // / empty-line state silenced the first note of a
+    // bar-head playback start.
+    const double notePpq = keisoplug::lyricNotePpq (
+        transportPpq,
+        (int) juce::jmax<std::int64_t> (
+            0, now - currentBlockStartSample),
+        currentSampleRate, transportBpm);
     // Chord: notes arriving together sing the same syllable
     // (and stay silent together after a Silence note). The
     // first note at/after the mid-bar-start wait target is
     // not a chord join even if a silent wait note is held.
     const bool waitTargetReached = transportKnown
         && lyricWaitUntilBarIndex.load() != -9999
-        && keisoplug::lyricBarIndex (transportPpq,
-                                     transportBeatsPerBar)
+        && keisoplug::lyricNoteBarIndex (notePpq,
+                                         transportBeatsPerBar)
                >= lyricWaitUntilBarIndex.load();
     if (heldLyricCount > 0 && ! waitTargetReached
         && now - lastArticulationSample <= (std::int64_t) (0.030 * currentSampleRate))
@@ -829,7 +854,8 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
     int lineIndex = lyricLineIndex.load();
     int syllableIndex = lyricSyllableIndex.load();
     const int barIndex = transportKnown
-        ? (int) std::floor (transportPpq / transportBeatsPerBar + 1.0e-6)
+        ? keisoplug::lyricNoteBarIndex (notePpq,
+                                        transportBeatsPerBar)
         : -9999;
     const bool gapOver300 = heldLyricCount == 0 && lastNoteOffSample >= 0
         && now - lastNoteOffSample
@@ -849,7 +875,7 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
     {
         int waitUntil = lyricWaitUntilBarIndex.load();
         if (waitUntil == -9999 && ! lyricSyncCaptured.load()
-            && keisoplug::lyricMidBarStart (transportPpq,
+            && keisoplug::lyricMidBarStart (notePpq,
                                             transportBeatsPerBar))
         {
             waitUntil = barIndex + 1;
@@ -1297,6 +1323,7 @@ void ReviChoirENAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
     int pos = 0;
     const std::int64_t blockStartSample = sampleCounter;
+    currentBlockStartSample = blockStartSample;
     auto renderRange = [&] (int from, int to)
     {
         for (int n = from; n < to; ++n)

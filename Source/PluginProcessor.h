@@ -152,7 +152,8 @@ public:
     // Test / offline-render transport override (used only when
     // the host provides no playhead position).
     void setTransportOverride (double ppqPosition, int numerator,
-                               int denominator, bool isPlaying);
+                               int denominator, bool isPlaying,
+                               double bpm = 120.0);
     void clearTransportOverride() { transportOverrideSet.store (false); }
 
     // Test introspection (not used by the editor).
@@ -299,7 +300,12 @@ private:
     bool transportKnown = false;
     double transportPpq = 0.0;
     double transportBeatsPerBar = 4.0;
+    double transportBpm = 120.0;
     bool transportPlaying = false;
+    // Sample counter at the current block's start, so a
+    // note's offset inside the block can be turned into a
+    // ppq offset (v1.4.1, first-note-at-bar-head fix).
+    std::int64_t currentBlockStartSample = 0;
     // Mirrors of the above for the editor (v1.2.2 follow).
     std::atomic<bool> followTransportKnown { false };
     std::atomic<bool> followTransportPlaying { false };
@@ -312,6 +318,7 @@ private:
     std::atomic<int> transportOverrideNumerator { 4 };
     std::atomic<int> transportOverrideDenominator { 4 };
     std::atomic<bool> transportOverridePlaying { false };
+    std::atomic<double> transportOverrideBpm { 120.0 };
     keisoplug::PluginDSP dsp;
     // Cached parameter pointers (v1.0.3): readChoirParams() runs
     // per block and per MIDI event, and CC handling per CC event;
