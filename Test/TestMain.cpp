@@ -485,15 +485,68 @@ int renderSamples (const juce::File& dir)
                      p.getDebugSungSyllableCount(), st.peak, st.rms);
         write ("beautiful-yesterday.wav", buf);
     }
+    // Portamento comparison (v1.8.0): same phrase, same
+    // overlapping single-note performance (100 ms overlap),
+    // same first-note velocity. In the portamento renders
+    // the following notes' velocity sets only the slide
+    // time (volume is inherited), so the three files are
+    // directly comparable in level.
+    auto renderPorta = [] (bool porta, bool mono, float vel)
+    {
+        P p; p.prepareToPlay (SR, 512);
+        p.setLyricsText ("la la la la la la");
+        setParam (p, P::portamentoParameterID, porta ? 1.0f : 0.0f);
+        setParam (p, P::monoParameterID, mono ? 1.0f : 0.0f);
+        const int pitches[] = { 60, 64, 67, 64, 60, 57 };
+        std::vector<Ev> ev;
+        for (int i = 0; i < 6; ++i)
+        {
+            ev.push_back (noteOnAt (0.10 + i * 0.65, pitches[i],
+                                    i == 0 ? 0.9f : vel));
+            ev.push_back (noteOffAt (0.10 + i * 0.65 + 0.75, pitches[i]));
+        }
+        auto buf = renderEvents (p, ev, 4.6);
+        const auto st = statsOf (buf);
+        std::printf ("INFO porta=%d mono=%d vel=%.2f sung %d "
+                     "peak %.3f rms %.3f\n",
+                     porta ? 1 : 0, mono ? 1 : 0, (double) vel,
+                     p.getDebugSungSyllableCount(), st.peak, st.rms);
+        return buf;
+    };
+    write ("portamento-off.wav", renderPorta (false, false, 0.9f));
+    write ("portamento-on-fast.wav", renderPorta (true, false, 1.0f));
+    write ("portamento-on-slow.wav",
+           renderPorta (true, false, 1.0f / 127.0f));
+    // Mono + portamento: hold the lower note, overlap the
+    // upper, release the upper and hear the pitch return
+    // to the still-held lower note (no new syllable).
+    {
+        P p; p.prepareToPlay (SR, 512);
+        p.setLyricsText ("la la la la");
+        setParam (p, P::portamentoParameterID, 1.0f);
+        setParam (p, P::monoParameterID, 1.0f);
+        std::vector<Ev> ev = {
+            noteOnAt (0.10, 60, 0.9f), noteOnAt (0.75, 67, 0.9f),
+            noteOffAt (1.30, 67),      noteOffAt (1.90, 60),
+            noteOnAt (2.05, 64, 0.9f), noteOnAt (2.70, 69, 0.9f),
+            noteOffAt (3.25, 69),      noteOffAt (3.85, 64),
+        };
+        auto buf = renderEvents (p, ev, 4.5);
+        const auto st = statsOf (buf);
+        std::printf ("INFO mono-porta sung %d peak %.3f rms %.3f\n",
+                     p.getDebugSungSyllableCount(), st.peak, st.rms);
+        write ("mono-portamento.wav", buf);
+    }
     std::printf ("%d sample files written\n", written);
-    return written == 7 ? 0 : 1;
+    return written == 11 ? 0 : 1;
 }
 
 // Renders a slice of an example MIDI file (melody only; lyrics
 // come from the default text, bar positions from the file):
 // --render-midi in.mid out.wav bpm skipBars bars beatsPerBar.
 int renderMidiFile (const juce::File& in, const juce::File& out,
-                    double bpm, int skipBars, int bars, int beatsPerBar)
+                    double bpm, int skipBars, int bars, int beatsPerBar,
+                    const juce::File& lyricsFile = {})
 {
     juce::FileInputStream stream (in);
     juce::MidiFile midi;
@@ -530,6 +583,8 @@ int renderMidiFile (const juce::File& in, const juce::File& out,
     std::stable_sort (ev.begin(), ev.end(),
                       [] (const Ev& a, const Ev& b) { return a.sample < b.sample; });
     P p; p.prepareToPlay (SR, 512);
+    if (lyricsFile.existsAsFile())
+        p.setLyricsText (lyricsFile.loadFileAsString());
     const double seconds = (endTick - startTick) * secPerTick + 0.8;
     const int total = (int) std::llround (seconds * SR);
     juce::AudioBuffer<float> outBuf (2, total);
@@ -701,7 +756,9 @@ int main (int argc, char* argv[])
                                    juce::String (argv[i + 3]).getDoubleValue(),
                                    juce::String (argv[i + 4]).getIntValue(),
                                    juce::String (argv[i + 5]).getIntValue(),
-                                   juce::String (argv[i + 6]).getIntValue());
+                                   juce::String (argv[i + 6]).getIntValue(),
+                                   i + 7 < argc ? juce::File (argv[i + 7])
+                                                : juce::File {});
 
 
     // --- Factory preset count and defaults (SPEC 7) ---
@@ -1847,7 +1904,8 @@ int main (int argc, char* argv[])
             P::codaLevelParameterID, P::diphthongParameterID,
             P::glideParameterID, P::voicesParameterID, P::detuneParameterID,
             P::widthParameterID, P::vibratoRateParameterID,
-            P::vibratoDepthParameterID, P::velSensParameterID
+            P::vibratoDepthParameterID, P::velSensParameterID,
+            P::portamentoParameterID, P::monoParameterID
         };
         bool allOk = true;
         for (int preset = 0; preset < 14; ++preset)
@@ -1869,7 +1927,7 @@ int main (int argc, char* argv[])
             if (std::abs (getParam (p, P::outputParameterID) + 6.0f) > 0.01f)
                 allOk = false;
         }
-        check (allOk, "all 14 presets set all 17 sound params, Output untouched");
+        check (allOk, "all 14 presets set all 19 sound params, Output untouched");
     }
 
     // --- Snapshot / A-B / user preset / program change ---
@@ -3302,6 +3360,307 @@ int main (int argc, char* argv[])
         check (p.getDebugActiveVoiceCount() == 0
                && p.getDebugHeldVoiceCount() == 0,
                "all voices released after the last note-off + tail");
+    }
+
+    // --- Portamento + mono (v1.8.0) ---
+    {
+        using keisoplug::PluginDSP;
+        const float t127 = PluginDSP::portamentoTimeMs (1.0f);
+        const float t64 = PluginDSP::portamentoTimeMs (64.0f / 127.0f);
+        const float t1 = PluginDSP::portamentoTimeMs (1.0f / 127.0f);
+        std::printf ("porta curve: vel127 %.0f ms, vel64 %.0f ms, "
+                     "vel1 %.0f ms\n", t127, t64, t1);
+        check (std::abs (t127 - 30.0f) < 1.0f
+               && std::abs (t64 - 120.0f) < 2.0f
+               && std::abs (t1 - 300.0f) < 1.0f,
+               "portamento curve 30/120/300 ms at vel 127/64/1");
+
+        auto makePortaDsp = [] (bool porta, bool mono)
+        {
+            auto dsp = makeDsp (0);
+            keisoplug::ChoirParams cp;
+            cp.voices = 3; // ensemble slides together
+            cp.detuneCents = 8.0f;
+            cp.widthPct = 50.0f;
+            cp.breathPct = 0.0f;
+            cp.vibratoDepthCents = 0.0f;
+            cp.portamento = porta;
+            cp.mono = mono;
+            dsp->setParams (cp);
+            return dsp;
+        };
+        auto stepSec = [] (PluginDSP& dsp, double sec,
+                           juce::AudioBuffer<float>* rec = nullptr)
+        {
+            const int n = (int) (sec * SR);
+            if (rec != nullptr) { rec->setSize (2, n); rec->clear(); }
+            for (int i = 0; i < n; ++i)
+            {
+                float l, r;
+                dsp.processSampleStereo (l, r);
+                if (rec != nullptr)
+                { rec->setSample (0, i, l); rec->setSample (1, i, r); }
+            }
+        };
+        // Pitch trajectory of an overlapping syllable.
+        auto arrivalMs = [&] (float vel, bool porta)
+        {
+            auto dsp = makePortaDsp (porta, false);
+            dsp->noteOnSyllable (60, 0.9f, syl ({ cL }, vAH, {}));
+            stepSec (*dsp, 0.4);
+            dsp->noteOnSyllable (67, vel, syl ({ cL }, vAH, {}));
+            const float thresh = 60.0f + 0.95f * 7.0f;
+            for (int ms = 0; ms < 800; ++ms)
+            {
+                if (dsp->getHeldVoiceNoteFloat() >= thresh)
+                    return (double) ms;
+                stepSec (*dsp, 0.001);
+            }
+            return 9999.0;
+        };
+        const double arrFast = arrivalMs (1.0f, true);
+        const double arrMid = arrivalMs (64.0f / 127.0f, true);
+        const double arrSlow = arrivalMs (1.0f / 127.0f, true);
+        std::printf ("porta arrival 95%%: vel127 %.0f ms, vel64 %.0f ms, "
+                     "vel1 %.0f ms\n", arrFast, arrMid, arrSlow);
+        check (arrFast > 15 && arrFast < 60
+               && arrMid > 80 && arrMid < 180
+               && arrSlow > 220 && arrSlow < 420
+               && arrFast < arrMid && arrMid < arrSlow,
+               "portamento arrival follows new-note velocity");
+        check (arrivalMs (1.0f, false) <= 1.0,
+               "portamento off: held pitch jumps (crossfade as before)");
+
+        // Non-overlapping transition never slides.
+        {
+            auto dsp = makePortaDsp (true, false);
+            dsp->noteOnSyllable (60, 0.9f, syl ({ cL }, vAH, {}));
+            stepSec (*dsp, 0.4);
+            dsp->noteOff (60);
+            stepSec (*dsp, 0.4);
+            dsp->noteOnSyllable (67, 1.0f / 127.0f, syl ({ cL }, vAH, {}));
+            check (std::abs (dsp->getHeldVoiceNoteFloat() - 67.0f) < 0.01f,
+                   "portamento on: non-overlapping note does not slide");
+        }
+        // Same pitch overlap: no slide, pitch stays.
+        {
+            auto dsp = makePortaDsp (true, false);
+            dsp->noteOnSyllable (60, 0.9f, syl ({ cL }, vAH, {}));
+            stepSec (*dsp, 0.4);
+            dsp->noteOnSyllable (60, 1.0f / 127.0f, syl ({ cL }, vAH, {}));
+            stepSec (*dsp, 0.05);
+            check (std::abs (dsp->getHeldVoiceNoteFloat() - 60.0f) < 0.01f,
+                   "portamento on: same-pitch overlap stays put");
+        }
+        // Coda syllable overlapped: queued articulation
+        // still slides after the compressed coda.
+        {
+            auto dsp = makePortaDsp (true, false);
+            dsp->noteOnSyllable (60, 0.9f, syl ({ cG }, vAE, { cS }));
+            stepSec (*dsp, 0.5);
+            dsp->noteOnSyllable (67, 1.0f / 127.0f, syl ({ cL }, vAH, {}));
+            bool sawIntermediate = false;
+            for (int ms = 0; ms < 700; ++ms)
+            {
+                const float nf = dsp->getHeldVoiceNoteFloat();
+                if (nf > 60.5f && nf < 66.5f) sawIntermediate = true;
+                stepSec (*dsp, 0.001);
+            }
+            check (sawIntermediate
+                   && dsp->getHeldVoiceNoteFloat() > 66.9f,
+                   "portamento slides after a compressed coda too");
+        }
+        // Velocity sets slide time only, not volume.
+        auto legatoRms = [&] (float vel)
+        {
+            auto dsp = makePortaDsp (true, false);
+            dsp->noteOnSyllable (60, 0.9f, syl ({ cL }, vAH, {}));
+            stepSec (*dsp, 0.4);
+            dsp->noteOnSyllable (67, vel, syl ({ cL }, vAH, {}));
+            stepSec (*dsp, 0.6); // slide + old voice settled
+            juce::AudioBuffer<float> rec;
+            stepSec (*dsp, 0.4, &rec);
+            return statsOf (rec).rms;
+        };
+        const double rmsFast = legatoRms (1.0f);
+        const double rmsSlow = legatoRms (1.0f / 127.0f);
+        std::printf ("legato volume: vel127 rms %.4f, vel1 rms %.4f\n",
+                     rmsFast, rmsSlow);
+        check (rmsFast > 0.01 && rmsSlow / rmsFast > 0.8
+               && rmsSlow / rmsFast < 1.25,
+               "portamento legato: velocity does not change volume");
+        // Non-legato notes keep Vel Sens.
+        auto freshRms = [&] (float vel)
+        {
+            auto dsp = makePortaDsp (true, false);
+            dsp->noteOnSyllable (67, vel, syl ({ cL }, vAH, {}));
+            stepSec (*dsp, 0.3);
+            juce::AudioBuffer<float> rec;
+            stepSec (*dsp, 0.4, &rec);
+            return statsOf (rec).rms;
+        };
+        check (freshRms (1.0f) > freshRms (1.0f / 127.0f) * 1.5,
+               "non-legato note keeps velocity volume (Vel Sens)");
+
+        // Chord: poly keeps both pitches with portamento on;
+        // mono keeps one (last note wins).
+        {
+            auto dsp = makePortaDsp (true, false);
+            dsp->noteOnSyllable (60, 0.9f, syl ({ cL }, vAH, {}));
+            stepSec (*dsp, 0.3);
+            dsp->joinNote (64, 0.85f);
+            check (dsp->getHeldCount() == 2
+                   && dsp->getHeldVoiceCount() == 2,
+                   "portamento on, mono off: chord still polyphonic");
+        }
+        {
+            auto dsp = makePortaDsp (true, true);
+            dsp->noteOnSyllable (60, 0.9f, syl ({ cL }, vAH, {}));
+            stepSec (*dsp, 0.3);
+            dsp->joinNote (64, 0.9f);
+            dsp->joinNote (67, 0.9f);
+            stepSec (*dsp, 0.5);
+            check (dsp->getHeldCount() == 1
+                   && dsp->getHeldVoiceCount() == 1
+                   && dsp->getHeldVoiceNoteFloat() > 66.9f,
+                   "mono: chord-window joins keep one pitch, last wins");
+        }
+        // Mono processor level: chord window advances the
+        // syllable once; legato notes advance per note.
+        {
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText ("la la la");
+            setParam (p, P::monoParameterID, 1.0f);
+            setParam (p, P::portamentoParameterID, 1.0f);
+            renderEvents (p, { noteOnAt (0.10, 60), noteOnAt (0.11, 64),
+                               noteOnAt (0.12, 67), noteOffAt (0.90, 60),
+                               noteOffAt (0.90, 64), noteOffAt (0.90, 67) },
+                          1.5);
+            check (p.getDebugSungSyllableCount() == 1,
+                   "mono: chord window advances syllable once");
+        }
+        {
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText ("la la la");
+            setParam (p, P::monoParameterID, 1.0f);
+            setParam (p, P::portamentoParameterID, 1.0f);
+            renderEvents (p, { noteOnAt (0.10, 60), noteOnAt (0.60, 64),
+                               noteOnAt (1.10, 67), noteOffAt (1.20, 60),
+                               noteOffAt (1.30, 64), noteOffAt (1.80, 67) },
+                          3.2);
+            std::printf ("mono legato: sung %d voices %d held %d\n",
+                         p.getDebugSungSyllableCount(),
+                         p.getDebugActiveVoiceCount(),
+                         p.getDebugHeldVoiceCount());
+            check (p.getDebugSungSyllableCount() == 3
+                   && p.getDebugActiveVoiceCount() == 0,
+                   "mono legato: syllable advances per note, voices end");
+        }
+        // Mono note-off return: pitch returns to the still
+        // held earlier note, no extra syllable.
+        {
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText ("la la");
+            setParam (p, P::monoParameterID, 1.0f);
+            setParam (p, P::portamentoParameterID, 1.0f);
+            renderEvents (p, { noteOnAt (0.10, 60), noteOnAt (0.60, 67),
+                               noteOffAt (1.10, 67) }, 1.7);
+            const float nf = p.getDebugHeldVoiceNoteFloat();
+            std::printf ("mono return: pitch %.2f sung %d\n", nf,
+                         p.getDebugSungSyllableCount());
+            check (std::abs (nf - 60.0f) < 0.2f
+                   && p.getDebugSungSyllableCount() == 2,
+                   "mono: releasing top note returns to held note");
+            renderEvents (p, { noteOffAt (0.10, 60) }, 1.2);
+            check (p.getDebugActiveVoiceCount() == 0,
+                   "mono: final release ends all voices");
+        }
+        // Releasing a non-current stack note keeps pitch.
+        {
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText ("la la");
+            setParam (p, P::monoParameterID, 1.0f);
+            setParam (p, P::portamentoParameterID, 1.0f);
+            renderEvents (p, { noteOnAt (0.10, 60), noteOnAt (0.60, 67),
+                               noteOffAt (1.10, 60) }, 1.7);
+            check (std::abs (p.getDebugHeldVoiceNoteFloat() - 67.0f) < 0.2f,
+                   "mono: releasing stack note keeps current pitch");
+        }
+        // Kana / hyphen / after-lyrics smoke with both on.
+        {
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText ("gra-ce la");
+            setParam (p, P::monoParameterID, 1.0f);
+            setParam (p, P::portamentoParameterID, 1.0f);
+            auto buf = renderEvents (
+                p, { noteOnAt (0.10, 60), noteOnAt (0.60, 64),
+                     noteOnAt (1.10, 67), noteOffAt (1.20, 60),
+                     noteOffAt (1.30, 64), noteOffAt (1.80, 67) }, 2.4);
+            check (p.getDebugSungSyllableCount() == 3
+                   && statsOf (buf).finite,
+                   "mono+porta: hyphen fragments still sing");
+        }
+        {
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText (juce::String::fromUTF8 (
+                "\xe3\x83\x89\xe3\x83\xac\xe3\x83\x9f"));
+            setParam (p, P::monoParameterID, 1.0f);
+            setParam (p, P::portamentoParameterID, 1.0f);
+            auto buf = renderEvents (
+                p, { noteOnAt (0.10, 60), noteOnAt (0.60, 62),
+                     noteOnAt (1.10, 64), noteOffAt (1.20, 60),
+                     noteOffAt (1.30, 62), noteOffAt (1.80, 64) }, 2.4);
+            check (p.getDebugSungSyllableCount() == 3
+                   && statsOf (buf).finite,
+                   "mono+porta: kana still sings");
+        }
+        {
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText ("la");
+            setParam (p, P::monoParameterID, 1.0f);
+            setParam (p, P::portamentoParameterID, 1.0f);
+            auto buf = renderEvents (
+                p, { noteOnAt (0.10, 60), noteOnAt (0.60, 64),
+                     noteOnAt (1.10, 67), noteOffAt (1.20, 60),
+                     noteOffAt (1.30, 64), noteOffAt (1.80, 67) }, 2.4);
+            check (p.getDebugSungSyllableCount() >= 3
+                   && statsOf (buf).finite,
+                   "mono+porta: after-lyrics still sings");
+        }
+        // Defaults off; old state without the new entries
+        // restores them off.
+        {
+            P p; p.prepareToPlay (SR, 512);
+            check (getParam (p, P::portamentoParameterID) == 0.0f
+                   && getParam (p, P::monoParameterID) == 0.0f,
+                   "portamento/mono default off");
+            setParam (p, P::portamentoParameterID, 1.0f);
+            setParam (p, P::monoParameterID, 1.0f);
+            juce::MemoryBlock block;
+            p.getStateInformation (block);
+            auto xml = juce::AudioProcessor::getXmlFromBinary (
+                block.getData(), (int) block.getSize());
+            bool removed = false;
+            if (xml != nullptr)
+                for (int i = xml->getNumChildElements() - 1; i >= 0; --i)
+                {
+                    auto* child = xml->getChildElement (i);
+                    const auto id = child->getStringAttribute ("id");
+                    if (id == P::portamentoParameterID
+                        || id == P::monoParameterID)
+                    { xml->removeChildElement (child, true); removed = true; }
+                }
+            juce::MemoryBlock oldBlock;
+            if (xml != nullptr)
+                juce::AudioProcessor::copyXmlToBinary (*xml, oldBlock);
+            P q; q.prepareToPlay (SR, 512);
+            q.setStateInformation (oldBlock.getData(),
+                                   (int) oldBlock.getSize());
+            check (removed
+                   && getParam (q, P::portamentoParameterID) == 0.0f
+                   && getParam (q, P::monoParameterID) == 0.0f,
+                   "old project state restores portamento/mono off");
+        }
     }
 
     std::printf ("%d checks, %d failures\n", checks, failures);
