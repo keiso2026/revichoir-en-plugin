@@ -17,15 +17,33 @@
   から歌い始め、前の行の余りは捨てます。空行で余りもない
   小節はメリスマ（まだ何も歌っていない場合は無音）です。
   DAWの1小節目が歌詞の1行目（Start barで変更可）。単語は
-  そのまま書き、ハイフン分割は不要です。複数音節の単語は
+  そのまま書けます。複数音節の単語は
   次のノートが次の音節、300msを超える間が空いたら次の
   単語へ進みます。和音は同じ音節を一緒に歌います。
   小節の途中から再生開始（シーク・ループ折り返し含む）した
   場合は、その小節の残りは無音で、次の小節頭から歌い
   始めます。以前の歌詞に入っている「|」は空白として
   読み飛ばされるので、そのまま使えます
-- 発音辞書は試作としてAmazing Grace 1番の単語のみ内蔵。
-  辞書にない単語は赤字で表示され「la」で代用発音します
+- 発音辞書（v1.7.0）：CMU Pronouncing Dictionary
+  （CMUdict、121,727語）を内蔵しています。出典は
+  https://raw.githubusercontent.com/cmusphinx/cmudict/master/cmudict.dict
+  （2027-01-01取得）で、ライセンスはBSD 2-clauseです
+  （著作権表示・免責文はCMUDICT-LICENSE.txtに同梱）。
+  複数発音のある単語は最初の発音を使います（readは/red/）。
+  強勢は音量に反映されます（主強勢0dB、副強勢-2dB、
+  無強勢-4dB）。Amazing Grace 1番の22語は従来の発音を
+  優先します（the/aの弱形など）。辞書にない単語は赤字で
+  表示され「la」で代用発音します
+- ハイフン手動分割（v1.6.0）：辞書にある単語をハイフンで
+  割ると、割った数だけノートに割り当てられます。
+  graceやsweetのような1音節語も「gra-ce」「swee-t」と
+  書けば語尾子音を別の音符でタイミングできます
+  （/ɡreɪ/＋/s/）。断片数＝音節数なら各断片＝各音節
+  （a-ma-zing）。断片数が音節数より多いと最後の音節から
+  さらに割ります（a-ma-zi-ng）。断片数が音節数より
+  少ない場合はハイフンを無視して自然な音節数で歌います
+  （a-mazingは3ノート）。結合形が辞書にないハイフン語は
+  従来どおり別単語として扱います（grace-how）
 - かな入力（v1.2.0）：歌詞欄にひらがな／カタカナでも書けます。
   1モーラ＝1音節でノートに順に割り当て、英単語と混在も
   できます（例：1行目「ドレミ」、2行目は空行、3行目
@@ -71,21 +89,43 @@
 - ファクトリープリセット14種、ユーザープリセット保存／削除
   （「User: 名前」表示）、A/B比較（A→Bコピー付き、DAWプロジェクト
   に保存）、プリセット変更表示「 *」
-- 同梱例MIDI（examples/）：Amazing Graceメロディのみ
-  （1番、Cメジャー、90BPM、3/4、1小節目開始。作詞は1779年、
-  曲は1829年初出のアメリカ民謡で、どちらも著作権切れ）。
-  デフォルト歌詞のままDAWで再生するとそのまま歌います
+- サンプル曲（examples/、v1.7.0で5曲追加し計6曲）：
+  各曲にメロディMIDIと歌詞テキスト（.txt）があります。
+  使い方は、MIDIをDAWに読み込み、歌詞テキストを
+  プラグインのOpen...で読み込み、Start bar 1のまま
+  1小節目から再生してください。全曲Cメジャー、曲頭は
+  1小節目＝歌詞1行目です。編曲はいずれも自前の単旋律のみで、
+  既存の楽譜・MIDIは使っていません。
+  - Amazing Grace（90BPM、3/4）：作詞John Newton
+    （1725-1807、1779年発表）、曲は1829年初出の
+    アメリカ民謡。デフォルト歌詞のままでも歌います
+  - Ode to Joy / Joyful, Joyful, We Adore Thee
+    （歓喜の歌、100BPM、4/4）：曲はBeethoven
+    （1770-1827、交響曲第9番1824年初演）、英語の歌詞は
+    Henry van Dyke（1852-1933、1907年作詞・1911年発表）
+  - Twinkle Twinkle Little Star（100BPM、4/4）：
+    作詞Jane Taylor（1783-1824、1806年発表）、曲は
+    フランス民謡（1761年初出）
+  - Oh! Susanna（112BPM、4/4）：作詞・作曲
+    Stephen Foster（1826-1864、1848年発表）。
+    歌詞は現代の浄化版の1番＋サビのみを使っています
+  - Silent Night（60BPM、3/4）：作曲Franz Xaver Gruber
+    （1787-1863、1818年作曲）、原詞Joseph Mohr
+    （1792-1848、1816年作詞）、英訳John Freeman Young
+    （1820-1885、1859年発表）
+  - Jingle Bells（120BPM、4/4、サビ）：作詞・作曲
+    James Lord Pierpont（1822-1893、1857年発表）
 
 Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.4.1 Mac build succeeded (GitHub Actions run #8,
-artifact ReviChoirEN-macOS-v1.4.1). v1.5.0 refreshes the
-GUI to a left/right layout (lyrics left, categorized knob
-frames right, no Sound panel); verified on Linux locally,
-waiting for ご主人様's separate GitHub upload / Mac build
-instruction.
+Status: v1.5.0 Mac build succeeded (GitHub Actions run #9,
+artifact ReviChoirEN-macOS-v1.5.0). v1.6.0 adds hyphen
+manual syllable splitting and v1.7.0 embeds the CMUdict
+dictionary (121,727 words) plus five more sample songs;
+verified on Linux locally, waiting for ご主人様's separate
+GitHub upload / Mac build instruction.
 See SPEC.md and PROGRESS.md.
 
 ## MIDI CC
@@ -131,9 +171,10 @@ Program change: PC0-13 = factory presets, PC14+ = user presets.
 3. zip を展開すると、中に次のものが入っています
    - `ReviChoir EN.vst3`
    - `ReviChoir EN.component`
-   - `examples/` フォルダ（サンプルMIDI：Amazing Grace
-     メロディのみ、1小節目開始。DAWへ読み込んで、デフォルト
-     歌詞のまま再生するとそのまま歌います）
+   - `examples/` フォルダ（サンプル曲6曲のメロディMIDIと
+     歌詞テキスト。MIDIをDAWへ読み込み、歌詞テキストを
+     プラグインのOpen...で読み込んで、Start bar 1のまま
+     1小節目から再生してください）
 
 ### 3. Mac にインストールする
 

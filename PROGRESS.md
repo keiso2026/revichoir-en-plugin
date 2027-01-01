@@ -1,5 +1,80 @@
 # ReviChoir EN 進捗メモ
 
+## 現在地（2027-01-01、v1.6.0＋v1.7.0ローカル実装・未ビルド）
+
+- v1.5.0はGitHub反映・Macビルド成功済み（Actions実行#9、
+  成果物ReviChoirEN-macOS-v1.5.0）。DAW確認待ち。
+- v1.6.0ハイフン手動分割（2027-01-01、ご主人様の指示）：
+  辞書語をハイフンで割ると割った数だけノートに割り当てる
+  （gra-ce→/ɡreɪ/＋/s/、swee-t→/swi/＋/t/）。最後の断片は
+  コーダ子音を短いschwaの上に乗せてすぐ減衰させる。
+  断片数＝音節数は各断片＝各音節（a-ma-zing）、断片数が
+  多い場合は最後の音節から逆向きにさらに割る
+  （a-ma-zi-ng、中間断片は母音繰り返しg-ra-ce、コーダ
+  なしは母音繰り返し／滑り断片ho-w）、断片数が少ない
+  場合はハイフンを無視して自然な音節数（a-mazingは
+  3ノート）。結合形が辞書にない場合は従来どおり別単語
+  （grace-how、未知語は断片ごとにla代用）。300msギャップ
+  スキップは単語単位のまま（断片途中でも次の単語へ）。
+  ヒント表示に「Split: gra-ce.」を追加。初期歌詞・
+  パラメーター・保存形式は不変。試聴WAV
+  samples/grace-one-note.wav と grace-hyphen-split.wav
+  （同じ演奏条件の比較）。
+  検証（v1.6.0時点）：Linux全ターゲットビルド成功、
+  テスト298項目中297合格（不合格はPAF最悪条件CPUのみ）。
+  ce断片RMSは前半0.0797→後半0.0084で減衰を確認。
+  ui-capture.png再撮影・目視確認済み（v1.6.0表示）。
+- v1.7.0 CMUdict辞書導入（2027-01-01、ご主人様の指示）：
+  公式配布 https://raw.githubusercontent.com/cmusphinx/cmudict/master/cmudict.dict
+  を2027-01-01に取得（公開辞書データのダウンロードのみ）。
+  ライセンスはBSD 2-clauseでCMUDICT-LICENSE.txt（新規）に
+  同梱。Tools/make_cmudict_data.py（新規）で最初の発音のみ
+  121,727語を圧縮しSource/CmudictData.h（新規、圧縮後
+  810,036バイト）として埋め込み。成果物サイズ増加は
+  1アーキテクチャあたり約0.81MB（ユニバーサルで約1.6MB）
+  見込み。ARPAbet→既存音素対応、母音核基準の音節分割
+  （onset maximization、オンセット／コーダ最大3）、
+  強勢ゲイン（主0dB／副-2dB／無-4dB）を実装。手作り22語は
+  上書きとして残し初期歌詞の発音不変をテストで確認。
+  ハイフン分割はCMUdict語全般で有効。未知語はla＋赤表示の
+  まま。かな・行頭リセット・持ち越し・After lyrics・
+  300msスキップ・パラメーター・保存形式は不変。
+  試聴WAV samples/beautiful-yesterday.wav。
+- v1.7.0サンプル曲追加（2027-01-01、ご主人様の指示）：
+  Ode to Joy（歓喜の歌）／Twinkle Twinkle Little Star／
+  Oh! Susanna／Silent Night／Jingle Bellsの5曲を
+  examples/に追加（メロディMIDI＋歌詞.txt、Amazing Graceの
+  歌詞.txtも追加）。全曲Cメジャー、1小節目＝歌詞1行目、
+  Start bar 1。権利根拠（作詞・作曲・英訳者の没年／発表年）
+  はREADMEに曲ごとに明記。編曲は自前の単旋律のみ
+  （Tools/make_samples.py、新規）。小節ごとの音節数／
+  ノート数照合と未知語なしはTools/verify_samples.py
+  （新規）で全6曲ALL OK（Amazing Grace最終小節のみ
+  メリスマ1音余り）。ワークフローのパッケージングを
+  examples/*.mid＋examples/*.txtに変更。
+- 検証（v1.7.0時点）：Linux全ターゲットビルド成功、
+  テスト314項目中313合格（不合格はPAF最悪条件CPUのみ）。
+  CMUdict収録121,727語を確認。歌詞解析は20行で約2.0ms
+  （200行の初回大きな解析で約183ms、辞書ハッシュ表の
+  ページイン込み）。beautiful／computer／yesterdayの
+  音節分割・強勢、readの第一発音、未知語la、辞書語の
+  ハイフン分割、初期歌詞不変をテストで確認。
+  ui-capture.png再撮影・目視確認済み（v1.7.0表示、
+  ヒント「Split: gra-ce.」含め溢れなし）。
+  公開テキスト実名grep 0件。
+- GitHub反映・Macビルドは別途指示待ち（未実施）。
+  次回ビルドの変更ファイル：CMakeLists.txt、SPEC.md、
+  README.md、PROGRESS.md、CMUDICT-LICENSE.txt（新規）、
+  Source/Lyrics.h、Source/CmudictData.h（新規）、
+  Source/PluginDSP.h、Source/PluginProcessor.cpp、
+  Source/PluginEditor.cpp、Test/TestMain.cpp、
+  Tools/make_cmudict_data.py（新規）、
+  Tools/make_samples.py（新規）、
+  Tools/verify_samples.py（新規）、
+  .github/workflows/build-mac.yml、
+  examples/の新規MIDI 5本＋歌詞txt 6本。
+  samples/の試聴WAVはローカルのみ（成果物には入れない）。
+
 ## 現在地（2027-01-01、v1.5.0ローカル実装・未ビルド）
 
 - v1.4.1はGitHub反映・Macビルド成功済み（Actions実行#8、
