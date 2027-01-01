@@ -238,6 +238,28 @@ done
 
 ## Changelog
 
+### v1.7.1
+
+- Fixed voices piling up the longer the plugin sang: a
+  single melody gradually sounded thicker and louder
+  (measured on a provided song: active voices rose to the
+  16-voice cap and RMS roughly doubled over one chorus;
+  PANIC reset it). Syllable articulation only released
+  the previous voices when the held-note list was
+  non-empty, so a voice whose held-list entry had already
+  been removed (for example a short note queued behind
+  the previous syllable's coda) kept sustaining forever.
+  The release is now unconditional, and starting a voice
+  also releases any same-pitch voice still marked held.
+
+### v1.7.0
+
+- CMUdict pronunciation dictionary embedded (121,727
+  words, BSD 2-clause, licence file included), hyphen
+  syllable splitting (gra-ce), and five more sample
+  songs with melody MIDI and lyrics text files.
+
+
 ### v1.5.0
 
 - GUI layout refresh (940x560, left/right): lyrics side on
