@@ -1144,6 +1144,161 @@ int main (int argc, char* argv[])
                "lyrics: start-bar offset maps line 1 to that bar");
     }
     {
+        // First note at a bar-head playback start (v1.4.1
+        // regression): the user reported the first sound
+        // missing when the playhead sat exactly on a bar
+        // head, while starting off the bar head sounded.
+        // A host can report the first playing block's ppq a
+        // hair before the start position, or the bar-head
+        // note can sit later in a block that starts just
+        // before the head; both used to file the note under
+        // the previous bar and silence it.
+        const juce::String userLyrics = juce::String::fromUTF8 (
+            "\n\n\n\n"
+            "\xe3\x82\xa6\xe3\x82\xb5\xe3\x82\xae\n"       // usagi
+            "\xe3\x81\x8a\xe3\x81\x84\xe3\x81\x97\n"       // oishi
+            "\xe3\x81\x8b\xe3\x81\xae\xe3\x82\x84\xe3\x81\xbe\n"); // kano yama
+        auto firstNote = [&] (double blockPpq, double noteAtSec)
+        {
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText (userLyrics);
+            p.setTransportOverride (blockPpq, 3, 4, true, 80.0);
+            auto buf = renderEvents (p,
+                { noteOnAt (noteAtSec, 60, 0.9f),
+                  noteOffAt (noteAtSec + 0.4, 60) }, 0.6);
+            return std::pair<int, double> {
+                p.getDebugSungSyllableCount(),
+                statsOf (buf, noteAtSec + 0.1,
+                         noteAtSec + 0.45).rms };
+        };
+        // Exactly on the bar head, note at sample 0.
+        auto exact = firstNote (12.0, 0.0);
+        check (exact.first == 1 && exact.second > 0.02,
+               "v1.4.1: bar-head start, first note sounds");
+        // Block ppq a hair before the head, note at sample 0.
+        auto hairBefore = firstNote (11.97, 0.0);
+        check (hairBefore.first == 1 && hairBefore.second > 0.02,
+               "v1.4.1: ppq just before bar head, first note sounds");
+        // Block starts before the head, note lands on the
+        // head inside the block (0.01 beat at 80 BPM).
+        auto inBlock = firstNote (11.99, 0.0075);
+        check (inBlock.first == 1 && inBlock.second > 0.02,
+               "v1.4.1: bar-head note inside block sounds");
+        // Off the bar head with the note later in the bar
+        // still sounds (the reported working case), and a
+        // genuine mid-bar start on beat 2 still waits by
+        // design (v1.4.0 spec).
+        P pOff; pOff.prepareToPlay (SR, 512);
+        pOff.setLyricsText (userLyrics);
+        pOff.setTransportOverride (11.0, 3, 4, true, 80.0);
+        renderEvents (pOff, {}, 0.05); // capture in bar 4
+        pOff.setTransportOverride (12.0, 3, 4, true, 80.0);
+        auto offBuf = renderEvents (pOff,
+            { noteOnAt (0.0, 60, 0.9f), noteOffAt (0.4, 60) },
+            0.45);
+        check (pOff.getDebugSungSyllableCount() == 1
+               && statsOf (offBuf, 0.1, 0.45).rms > 0.02,
+               "v1.4.1: start before the bar, bar-head note sounds");
+        auto beat2 = firstNote (13.0, 0.0);
+        check (beat2.first == 0 && beat2.second < 0.01,
+               "v1.4.1: mid-bar start still waits (spec)");
+        // Loop fold-back onto a bar head: first note sounds.
+        P pLoop; pLoop.prepareToPlay (SR, 512);
+        pLoop.setLyricsText (userLyrics);
+        pLoop.setTransportOverride (14.0, 3, 4, true, 80.0);
+        renderEvents (pLoop, { noteOnAt (0.0, 60, 0.9f),
+                               noteOffAt (0.3, 60) }, 0.35);
+        pLoop.setTransportOverride (12.0, 3, 4, true, 80.0);
+        auto loopBuf = renderEvents (pLoop,
+            { noteOnAt (0.0, 62, 0.9f), noteOffAt (0.4, 62) },
+            0.45);
+        check (pLoop.getDebugLyricLine() == 4
+               && statsOf (loopBuf, 0.1, 0.45).rms > 0.02,
+               "v1.4.1: loop fold-back to bar head sounds");
+        // User's exact case (2027-01-01): "usagi" on line 4,
+        // playback from bar 4's head; bar 4 was silent and
+        // bar 5 sang in the right place. Both bars must
+        // sound, with the right syllable in each.
+        P pUser; pUser.prepareToPlay (SR, 512);
+        pUser.setLyricsText (juce::String::fromUTF8 (
+            "\n\n\n"
+            "\xe3\x81\x86\xe3\x81\x95\xe3\x81\x8e\n"       // usagi
+            "\xe3\x81\x8a\xe3\x81\x84\xe3\x81\x97\n"));    // oishi
+        pUser.setTransportOverride (8.97, 3, 4, true, 80.0);
+        auto bar4Buf = renderEvents (pUser,
+            { noteOnAt (0.0, 60, 0.9f), noteOffAt (0.4, 60) },
+            0.45);
+        const bool bar4Ok = pUser.getDebugLyricLine() == 3
+            && pUser.getDebugSungSyllableCount() == 1
+            && statsOf (bar4Buf, 0.1, 0.45).rms > 0.02;
+        pUser.setTransportOverride (12.0, 3, 4, true, 80.0);
+        auto bar5Buf = renderEvents (pUser,
+            { noteOnAt (0.0, 62, 0.9f), noteOffAt (0.4, 62) },
+            0.45);
+        check (bar4Ok && pUser.getDebugLyricLine() == 4
+               && statsOf (bar5Buf, 0.1, 0.45).rms > 0.02,
+               "v1.4.1: start bar sounds, next bar in place");
+        // Every lyric line's bar head (user, 2027-01-01):
+        // "usagi" line 4, line 5 empty, "oishi" line 6.
+        // From bar 5 the carry-over sang, but bar 6's first
+        // note was ignored and "oishi" started on the next
+        // note. In a real host the bar-head note sits in a
+        // block whose ppq still points into the previous
+        // bar; judging by block ppq alone skipped the
+        // bar-head alignment for that note.
+        P pBars; pBars.prepareToPlay (SR, 512);
+        pBars.setLyricsText (juce::String::fromUTF8 (
+            "\n\n\n"
+            "\xe3\x81\x86\xe3\x81\x95\xe3\x81\x8e\n"       // usagi
+            "\n"
+            "\xe3\x81\x8a\xe3\x81\x84\xe3\x81\x97\n"));    // oishi
+        auto noteInBlock = [&] (double blockPpq, double atSec,
+                                int pitch)
+        {
+            pBars.setTransportOverride (blockPpq, 3, 4, true,
+                                        80.0);
+            auto buf = renderEvents (pBars,
+                { noteOnAt (atSec, pitch, 0.9f),
+                  noteOffAt (atSec + 0.35, pitch) }, 0.45);
+            return statsOf (buf, atSec + 0.08,
+                            atSec + 0.4).rms;
+        };
+        // Bar 5 head (carry-over empty line): note in a
+        // block starting just before the head.
+        const double carryRms = noteInBlock (11.99, 0.0075, 60);
+        const int carrySung = pBars.getDebugSungSyllableCount();
+        // Bar 6 head ("oishi"): same block shape.
+        const double headRms = noteInBlock (14.99, 0.0075, 62);
+        const bool headOk = pBars.getDebugLyricLine() == 5
+            && pBars.getDebugSungSyllableCount() == carrySung + 1
+            && headRms > 0.02;
+        // Next note in bar 6: second syllable, not a repeat
+        // of the head syllable.
+        noteInBlock (15.5, 0.0, 64);
+        check (carryRms > 0.02 && carrySung == 1 && headOk
+               && pBars.getDebugLyricSyllableIndex() == 2,
+               "v1.4.1: lyric bar-head note sings line head");
+        // Consecutive lyric bars, each head note in a
+        // pre-head block: every head sounds, no drift.
+        P pSeq; pSeq.prepareToPlay (SR, 512);
+        pSeq.setLyricsText ("grace\nhow\nsound\nthat");
+        bool seqOk = true;
+        for (int bar = 0; bar < 4; ++bar)
+        {
+            pSeq.setTransportOverride (bar * 3.0 - 0.01, 3, 4,
+                                       true, 80.0);
+            auto buf = renderEvents (pSeq,
+                { noteOnAt (0.0075, 60 + bar, 0.9f),
+                  noteOffAt (0.35, 60 + bar) }, 0.45);
+            seqOk = seqOk
+                && pSeq.getDebugLyricLine() == bar
+                && pSeq.getDebugSungSyllableCount() == bar + 1
+                && statsOf (buf, 0.08, 0.4).rms > 0.02;
+        }
+        check (seqOk,
+               "v1.4.1: consecutive bar heads all sound");
+    }
+    {
         // Lines map to successive bars: remaining syllables
         // are discarded at the next lyric line's bar head.
         P p; p.prepareToPlay (SR, 512);
