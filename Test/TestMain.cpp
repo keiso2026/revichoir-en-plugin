@@ -433,8 +433,60 @@ int renderSamples (const juce::File& dir)
         "\xe3\x82\xb7\xe3\x83\xbc");
     write ("amazing-grace-kana.wav", renderAmazing (false, kanaLyrics));
     write ("amazing-grace-kana-chords.wav", renderAmazing (true, kanaLyrics));
+    // Hyphen manual split comparison (v1.6.0): same phrase,
+    // same total timing and pitches; the split version
+    // subdivides the long grace / sweet notes so the coda
+    // fragment gets its own pitch and timing.
+    auto renderHyphenCompare = [] (bool split)
+    {
+        P p; p.prepareToPlay (SR, 512);
+        p.setLyricsText (split ? "gra-ce how swee-t the sound"
+                               : "grace how sweet the sound");
+        struct N { double t, dur; int pitch; };
+        const std::vector<N> notes = split
+            ? std::vector<N> { { 0.10, 0.65, 60 }, { 0.80, 0.65, 64 },
+                               { 1.50, 0.65, 62 }, { 2.20, 0.65, 60 },
+                               { 2.90, 0.65, 64 }, { 3.60, 0.65, 62 },
+                               { 4.30, 1.05, 57 } }
+            : std::vector<N> { { 0.10, 1.35, 60 }, { 1.50, 0.65, 62 },
+                               { 2.20, 1.35, 60 }, { 3.60, 0.65, 62 },
+                               { 4.30, 1.05, 57 } };
+        std::vector<Ev> ev;
+        for (const auto& n : notes)
+        {
+            ev.push_back (noteOnAt (n.t, n.pitch, 0.9f));
+            ev.push_back (noteOffAt (n.t + n.dur, n.pitch));
+        }
+        auto buf = renderEvents (p, ev, 5.8);
+        const auto st = statsOf (buf);
+        std::printf ("INFO hyphen compare split=%d sung %d "
+                     "peak %.3f rms %.3f\n",
+                     split ? 1 : 0, p.getDebugSungSyllableCount(),
+                     st.peak, st.rms);
+        return buf;
+    };
+    write ("grace-one-note.wav", renderHyphenCompare (false));
+    write ("grace-hyphen-split.wav", renderHyphenCompare (true));
+    // CMUdict phrase (v1.7.0): general dictionary words,
+    // one note per syllable, single notes.
+    {
+        P p; p.prepareToPlay (SR, 512);
+        p.setLyricsText ("beautiful yesterday hello world");
+        const int pitches[] = { 60, 64, 67, 65, 64, 62, 60, 62, 60 };
+        std::vector<Ev> ev;
+        for (int i = 0; i < 9; ++i)
+        {
+            ev.push_back (noteOnAt (0.10 + i * 0.70, pitches[i], 0.9f));
+            ev.push_back (noteOffAt (0.10 + i * 0.70 + 0.65, pitches[i]));
+        }
+        auto buf = renderEvents (p, ev, 6.8);
+        const auto st = statsOf (buf);
+        std::printf ("INFO cmudict phrase sung %d peak %.3f rms %.3f\n",
+                     p.getDebugSungSyllableCount(), st.peak, st.rms);
+        write ("beautiful-yesterday.wav", buf);
+    }
     std::printf ("%d sample files written\n", written);
-    return written == 4 ? 0 : 1;
+    return written == 7 ? 0 : 1;
 }
 
 // Renders a slice of an example MIDI file (melody only; lyrics
@@ -1048,6 +1100,97 @@ int main (int argc, char* argv[])
                "lyrics: short gap keeps next syllable");
     }
     {
+        // Hyphen manual split (v1.6.0): a dictionary word
+        // written with hyphens takes one note per fragment,
+        // cut at the vowel boundary (gra-ce = /greI/ + /s/).
+        using keisoplug::Cons;
+        auto sylCount = [] (const char* text)
+        {
+            auto parsed = keisoplug::parseLyrics (text);
+            return parsed.lines.empty() ? 0
+                : (int) parsed.lines[0].syllables.size();
+        };
+        check (sylCount ("gra-ce") == 2 && sylCount ("swee-t") == 2
+               && sylCount ("a-ma-zing") == 3
+               && sylCount ("g-ra-ce") == 3,
+               "lyrics: hyphen split fragment counts");
+        {
+            auto parsed = keisoplug::parseLyrics ("gra-ce");
+            const auto& s = parsed.lines[0].syllables;
+            check (s.size() == 2 && s[0].onsetCount == 2
+                   && s[0].codaCount == 0 && ! s[0].shortVowel
+                   && s[1].onsetCount == 1
+                   && s[1].onset[0] == Cons::S && s[1].shortVowel
+                   && s[0].word == "gra" && s[1].word == "ce"
+                   && s[0].wordIndex == s[1].wordIndex,
+                   "lyrics: gra-ce cuts onset+vowel / coda fragment");
+        }
+        {
+            // Extra cuts split from the last syllable back;
+            // fewer cuts than syllables ignore the hyphens.
+            auto parsed = keisoplug::parseLyrics ("a-ma-zi-ng");
+            const auto& s = parsed.lines[0].syllables;
+            check (s.size() == 4 && s[3].onsetCount == 1
+                   && s[3].onset[0] == Cons::NG && s[3].shortVowel,
+                   "lyrics: extra hyphen cut splits last syllable coda");
+            check (sylCount ("a-mazing") == 3,
+                   "lyrics: fewer cuts than syllables keeps syllables");
+        }
+        {
+            // Joined form not in the dictionary: old rule,
+            // chunks are separate words; unknown chunks fall
+            // back per chunk without breaking.
+            auto parsed = keisoplug::parseLyrics ("grace-how");
+            check (parsed.lines[0].syllables.size() == 2
+                   && parsed.unknownWords.isEmpty(),
+                   "lyrics: grace-how keeps old two-word behaviour");
+            auto unknown = keisoplug::parseLyrics ("zxqw-qqzz");
+            check (unknown.lines[0].syllables.size() == 2
+                   && unknown.lines[0].syllables[0].unknown
+                   && unknown.unknownWords.size() == 2,
+                   "lyrics: unknown hyphen word falls back per chunk");
+        }
+        {
+            // Both fragments sound (RMS), and the coda
+            // fragment decays instead of sustaining schwa.
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText ("gra-ce");
+            auto buf1 = renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
+                                           noteOffAt (0.45, 60) }, 0.5);
+            check (p.getDebugLastSungWord() == "gra"
+                   && statsOf (buf1, 0.15, 0.4).rms > 0.02,
+                   "lyrics: gra fragment sounds");
+            auto buf2 = renderEvents (p, { noteOnAt (0.0, 62, 0.9f),
+                                           noteOffAt (0.9, 62) }, 1.0);
+            const double early = statsOf (buf2, 0.02, 0.18).rms;
+            const double late = statsOf (buf2, 0.55, 0.85).rms;
+            std::printf ("INFO ce fragment rms early %.4f late %.4f\n",
+                         early, late);
+            check (p.getDebugLastSungWord() == "ce" && early > 0.01
+                   && late < early * 0.5,
+                   "lyrics: ce coda fragment sounds then decays");
+        }
+        {
+            // Gap skip stays word-unit: a >300 ms gap after
+            // "gra" skips the "ce" fragment to the next word.
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText ("gra-ce how");
+            renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
+                               noteOffAt (0.3, 60) }, 0.8);
+            renderEvents (p, { noteOnAt (0.0, 60, 0.9f) }, 0.4);
+            check (p.getDebugLastSungWord() == "how",
+                   "lyrics: gap skip skips remaining fragments (word unit)");
+            // Short gap sings the next fragment.
+            P p2; p2.prepareToPlay (SR, 512);
+            p2.setLyricsText ("gra-ce how");
+            renderEvents (p2, { noteOnAt (0.0, 60, 0.9f),
+                                noteOffAt (0.3, 60) }, 0.45);
+            renderEvents (p2, { noteOnAt (0.0, 60, 0.9f) }, 0.4);
+            check (p2.getDebugLastSungWord() == "ce",
+                   "lyrics: short gap sings next fragment");
+        }
+    }
+    {
         // Chord: simultaneous notes sing one syllable.
         P p; p.prepareToPlay (SR, 512);
         auto buf = renderEvents (p,
@@ -1056,6 +1199,124 @@ int main (int argc, char* argv[])
         check (p.getDebugSungSyllableCount() == 1,
                "lyrics: chord advances one syllable");
         check (statsOf (buf, 0.3, 0.65).rms > 0.02, "lyrics: chord sounds");
+    }
+    {
+        // CMUdict (v1.7.0): general words, syllabification,
+        // stress gain, first pronunciation, hyphen split on
+        // dictionary words, overrides keep initial lyrics.
+        using namespace keisoplug;
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        const int wordCount = lyricdetail::cmudictLoadedWordCount();
+        const double loadMs = juce::Time::getMillisecondCounterHiRes() - t0;
+        std::printf ("INFO cmudict words %d first-load %.1f ms\n",
+                     wordCount, loadMs);
+        check (wordCount > 120000, "cmudict: over 120k words loaded");
+        auto syl = [] (const char* w)
+        { return parseLyrics (w).lines[0].syllables; };
+        const auto beautiful = syl ("beautiful");
+        check (beautiful.size() == 3
+               && beautiful[0].onsetCount == 2
+               && beautiful[0].onset[0] == Cons::B
+               && beautiful[0].onset[1] == Cons::Y
+               && beautiful[0].vowel == lyricvowel::OO
+               && beautiful[0].gain == 1.0f
+               && beautiful[1].onset[0] == Cons::T
+               && beautiful[1].vowel == lyricvowel::SCHWA
+               && beautiful[1].gain < 0.7f
+               && beautiful[2].onset[0] == Cons::F
+               && beautiful[2].codaCount == 1
+               && beautiful[2].coda[0] == Cons::L,
+               "cmudict: beautiful 3 syllables, stress gain");
+        const auto computer = syl ("computer");
+        check (computer.size() == 3
+               && computer[0].codaCount == 1
+               && computer[0].coda[0] == Cons::M
+               && computer[1].onsetCount == 2
+               && computer[1].onset[0] == Cons::P
+               && computer[1].onset[1] == Cons::Y
+               && computer[1].gain == 1.0f
+               && computer[2].onset[0] == Cons::T
+               && computer[2].codaCount == 1
+               && computer[2].coda[0] == Cons::R,
+               "cmudict: computer onset maximization, ER coda r");
+        const auto yesterday = syl ("yesterday");
+        check (yesterday.size() == 3
+               && yesterday[0].vowel == lyricvowel::EH
+               && yesterday[1].onsetCount == 2
+               && yesterday[1].onset[0] == Cons::S
+               && yesterday[1].onset[1] == Cons::T
+               && yesterday[2].onset[0] == Cons::D
+               && yesterday[2].vowel == lyricvowel::EI
+               && yesterday[2].gain > 0.7f && yesterday[2].gain < 0.9f,
+               "cmudict: yesterday 3 syllables, secondary stress");
+        const auto read = syl ("read");
+        check (read.size() == 1 && read[0].vowel == lyricvowel::EH,
+               "cmudict: read uses first pronunciation /red/");
+        check (syl ("hello").size() == 2
+               && parseLyrics ("hello").unknownWords.isEmpty(),
+               "cmudict: hello is a known word now");
+        const auto unknown = parseLyrics ("zxqw");
+        check (unknown.lines[0].syllables.size() == 1
+               && unknown.lines[0].syllables[0].unknown
+               && unknown.unknownWords.size() == 1,
+               "cmudict: unknown word still falls back to la");
+        const auto split = syl ("beau-ti-ful");
+        const auto splitExtra = syl ("beau-ti-fu-l");
+        check (split.size() == 3 && split[2].codaCount == 1
+               && splitExtra.size() == 4
+               && splitExtra[3].shortVowel
+               && splitExtra[3].onset[0] == Cons::L
+               && syl ("yester-day").size() == 3,
+               "cmudict: hyphen split works on dictionary words");
+        // Initial lyrics unchanged: 28 syllables, override
+        // entries (grace, weak "the") keep gain 1.0 and
+        // their hand-made pronunciation.
+        const auto initial = parseLyrics (defaultLyricsText());
+        int total = 0;
+        for (const auto& line : initial.lines)
+            total += (int) line.syllables.size();
+        const auto& graceLine = initial.lines[2].syllables; // grace how
+        const auto& sweetLine = initial.lines[3].syllables; // sweet the
+        check (total == 28 && initial.unknownWords.isEmpty()
+               && graceLine[0].onsetCount == 2
+               && graceLine[0].vowel == lyricvowel::EI
+               && graceLine[0].coda[0] == Cons::S
+               && graceLine[0].gain == 1.0f
+               && sweetLine[1].onset[0] == Cons::DH
+               && sweetLine[1].vowel == lyricvowel::SCHWA
+               && sweetLine[1].gain == 1.0f,
+               "cmudict: initial lyrics pronunciation unchanged");
+        // Parse speed: 200 lines of dictionary words.
+        juce::String big;
+        for (int i = 0; i < 200; ++i)
+            big += "beautiful computer yesterday hello world\n";
+        const auto t1 = juce::Time::getMillisecondCounterHiRes();
+        const auto parsedBig = parseLyrics (big);
+        const double parseMs = juce::Time::getMillisecondCounterHiRes() - t1;
+        std::printf ("INFO cmudict parse 200 lines %.2f ms\n", parseMs);
+        juce::String twenty;
+        for (int i = 0; i < 20; ++i)
+            twenty += "beautiful computer yesterday hello world\n";
+        const auto t2 = juce::Time::getMillisecondCounterHiRes();
+        const auto parsedTwenty = parseLyrics (twenty);
+        std::printf ("INFO cmudict parse 20 lines %.2f ms (%d lines)\n",
+                     juce::Time::getMillisecondCounterHiRes() - t2,
+                     (int) parsedTwenty.lines.size());
+        check (parsedBig.lines.size() == 200 && parseMs < 500.0,
+               "cmudict: lyric parsing stays fast");
+        // Dictionary phrase actually sounds.
+        P p; p.prepareToPlay (SR, 512);
+        p.setLyricsText ("beautiful yesterday");
+        std::vector<Ev> ev;
+        for (int i = 0; i < 6; ++i)
+        {
+            ev.push_back (noteOnAt (0.05 + i * 0.55, 60 + i, 0.9f));
+            ev.push_back (noteOffAt (0.05 + i * 0.55 + 0.50, 60 + i));
+        }
+        const auto buf = renderEvents (p, ev, 3.6);
+        check (p.getDebugSungSyllableCount() == 6
+               && statsOf (buf, 0.1, 3.4).rms > 0.01,
+               "cmudict: dictionary phrase sounds, 6 syllables");
     }
     {
         // One line = one bar (v1.4.0): at a lyric line's bar
@@ -1465,19 +1726,19 @@ int main (int argc, char* argv[])
         // Unknown words: fallback syllable + listed; retired
         // keyswitch notes are ignored.
         P p; p.prepareToPlay (SR, 512);
-        p.setLyricsText ("hello grace");
+        p.setLyricsText ("zxqw grace");
         auto buf = renderEvents (p,
             { noteOnAt (0.0, 24, 0.9f), noteOnAt (0.0, 12, 0.9f),
               noteOnAt (0.05, 60, 0.9f) }, 0.7);
         check (p.getDebugSungSyllableCount() == 1
-               && p.getDebugLastSungWord() == "hello",
+               && p.getDebugLastSungWord() == "zxqw",
                "lyrics: selector notes ignored, unknown word sung");
-        check (p.getUnknownLyricWords().contains ("hello"),
+        check (p.getUnknownLyricWords().contains ("zxqw"),
                "lyrics: unknown word listed");
         check (statsOf (buf, 0.3, 0.65).rms > 0.01,
                "lyrics: fallback syllable sounds");
         check (keisoplug::dictionaryWords().size() == 22,
-               "lyrics: simple dictionary holds sample-song words only");
+               "lyrics: override dictionary holds sample-song words only");
     }
 
     // --- Extremes, sample rates, NaN safety ---
@@ -1771,9 +2032,9 @@ int main (int argc, char* argv[])
                && mixed.unknownWords.isEmpty(),
                "kana: mixed kana/English, legacy | read as space");
         const auto unknown = parseLyrics (juce::String::fromUTF8 (
-            "hello \xe3\x81\x82"));
+            "zxqw \xe3\x81\x82"));
         check (unknown.unknownWords.size() == 1
-               && unknown.unknownWords[0] == "hello"
+               && unknown.unknownWords[0] == "zxqw"
                && sylCount (unknown) == 2,
                "kana: unknown English still falls back, kana unaffected");
         // Processor: kana advances one mora per note even after
