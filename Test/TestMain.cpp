@@ -537,8 +537,45 @@ int renderSamples (const juce::File& dir)
                      p.getDebugSungSyllableCount(), st.peak, st.rms);
         write ("mono-portamento.wav", buf);
     }
+    // Auto Split comparison (v1.9.0): "how sweet the
+    // sound" with long notes. Manual hyphen and Auto Split
+    // use the identical six-note performance (how / swee /
+    // t / the / soun / d) and should sound the same; the
+    // OFF render sings one long note per word, where the
+    // coda lands mid-note ("swee tee").
+    auto renderAutoSplit = [] (int mode) // 0 hyphen, 1 auto, 2 off
+    {
+        P p; p.prepareToPlay (SR, 512);
+        p.setLyricsText (mode == 0 ? "how swee-t the soun-d"
+                                   : "how sweet the sound");
+        if (mode == 1)
+            setParam (p, P::autoSplitParameterID, 1.0f);
+        struct N { double t, dur; int pitch; };
+        const std::vector<N> notes = mode == 2
+            ? std::vector<N> { { 0.10, 1.15, 62 }, { 1.30, 1.55, 64 },
+                               { 2.90, 0.75, 62 }, { 3.70, 1.55, 60 } }
+            : std::vector<N> { { 0.10, 1.15, 62 }, { 1.30, 1.15, 64 },
+                               { 2.50, 0.35, 64 }, { 2.90, 0.75, 62 },
+                               { 3.70, 1.15, 60 }, { 4.90, 0.35, 60 } };
+        std::vector<Ev> ev;
+        for (const auto& n : notes)
+        {
+            ev.push_back (noteOnAt (n.t, n.pitch, 0.9f));
+            ev.push_back (noteOffAt (n.t + n.dur, n.pitch));
+        }
+        auto buf = renderEvents (p, ev, 5.9);
+        const auto st = statsOf (buf);
+        std::printf ("INFO auto-split mode %d sung %d "
+                     "peak %.3f rms %.3f\n",
+                     mode, p.getDebugSungSyllableCount(),
+                     st.peak, st.rms);
+        return buf;
+    };
+    write ("autosplit-hyphen-manual.wav", renderAutoSplit (0));
+    write ("autosplit-on-plain.wav", renderAutoSplit (1));
+    write ("autosplit-off-long.wav", renderAutoSplit (2));
     std::printf ("%d sample files written\n", written);
-    return written == 11 ? 0 : 1;
+    return written == 14 ? 0 : 1;
 }
 
 // Renders a slice of an example MIDI file (melody only; lyrics
@@ -1905,7 +1942,8 @@ int main (int argc, char* argv[])
             P::glideParameterID, P::voicesParameterID, P::detuneParameterID,
             P::widthParameterID, P::vibratoRateParameterID,
             P::vibratoDepthParameterID, P::velSensParameterID,
-            P::portamentoParameterID, P::monoParameterID
+            P::portamentoParameterID, P::monoParameterID,
+            P::autoSplitParameterID
         };
         bool allOk = true;
         for (int preset = 0; preset < 14; ++preset)
@@ -1927,7 +1965,7 @@ int main (int argc, char* argv[])
             if (std::abs (getParam (p, P::outputParameterID) + 6.0f) > 0.01f)
                 allOk = false;
         }
-        check (allOk, "all 14 presets set all 19 sound params, Output untouched");
+        check (allOk, "all 14 presets set all 20 sound params, Output untouched");
     }
 
     // --- Snapshot / A-B / user preset / program change ---
@@ -3660,6 +3698,181 @@ int main (int argc, char* argv[])
                    && getParam (q, P::portamentoParameterID) == 0.0f
                    && getParam (q, P::monoParameterID) == 0.0f,
                    "old project state restores portamento/mono off");
+        }
+    }
+
+
+    // --- Auto Split (v1.9.0) ---
+    {
+        using keisoplug::Cons;
+        auto count = [] (const char* text, bool autoSplit)
+        {
+            auto parsed = keisoplug::parseLyrics (text, autoSplit);
+            int n = 0;
+            for (const auto& l : parsed.lines)
+                n += (int) l.syllables.size();
+            return n;
+        };
+        // Targets: stop/affricate or cluster coda, +1 note.
+        const char* targets[] = { "sweet", "that", "but", "like",
+            "sound", "found", "blind", "lost", "once", "saved",
+            "wretch", "find" };
+        bool targetsOk = true;
+        for (auto* w : targets)
+        {
+            const int off = count (w, false), on = count (w, true);
+            std::printf ("INFO auto-split target %s off %d on %d\n",
+                         w, off, on);
+            if (on != off + 1) targetsOk = false;
+        }
+        check (targetsOk, "auto-split: stop/cluster words gain one note");
+        // Non-targets unchanged.
+        check (count ("amazing", true) == 3 && count ("grace", true) == 1
+               && count ("was", true) == 1 && count ("am", true) == 1
+               && count ("how", true) == 1 && count ("the", true) == 1
+               && count ("me", true) == 1 && count ("now", true) == 1
+               && count ("see", true) == 1,
+               "auto-split: stretchable codas unchanged (amazing=3)");
+        // OFF identical to plain parse for a mixed line.
+        check (count ("how sweet the sound that saved", false) == 6
+               && count ("how sweet the sound that saved", true) == 10,
+               "auto-split: off counts unchanged, on adds fragments");
+        // Fragment shape + display spelling.
+        {
+            auto parsed = keisoplug::parseLyrics ("sweet sound like wretch",
+                                                  true);
+            const auto& sy = parsed.lines[0].syllables;
+            bool ok = sy.size() == 8
+                && sy[0].word == "swee" && sy[1].word == "t"
+                && sy[0].codaCount == 0 && ! sy[0].shortVowel
+                && sy[1].onsetCount == 1 && sy[1].onset[0] == Cons::T
+                && sy[1].shortVowel
+                && sy[0].wordIndex == sy[1].wordIndex
+                && sy[2].word == "sou" && sy[3].word == "nd"
+                && sy[3].onsetCount == 2
+                && sy[4].word == "li" && sy[5].word == "ke"
+                && sy[6].word == "wre" && sy[7].word == "tch"
+                && sy[7].onset[0] == Cons::CH;
+            check (ok, "auto-split: fragment shape and display (swee/t)");
+        }
+        // Hyphen priority: no double split; kana / unknown
+        // unchanged.
+        check (count ("swee-t", true) == 2 && count ("gra-ce", true) == 2
+               && count ("a-ma-zi-ng", true) == 4,
+               "auto-split: hyphen words not double-split");
+        {
+            const auto kana = juce::String::fromUTF8 (
+                "\xe3\x83\x89\xe3\x83\xac\xe3\x83\x9f");
+            check (keisoplug::parseLyrics (kana, true)
+                       .lines[0].syllables.size() == 3
+                   && count ("zxqw", true) == 1,
+                   "auto-split: kana and unknown words unchanged");
+        }
+        // Multi-syllable: only the word-final syllable is
+        // split (beautiful: final l is stretchable anyway;
+        // "update" internal cluster stays, final t splits).
+        std::printf ("INFO auto-split beautiful off %d on %d, "
+                     "update off %d on %d\n",
+                     count ("beautiful", false), count ("beautiful", true),
+                     count ("update", false), count ("update", true));
+        check (count ("beautiful", true) == count ("beautiful", false)
+               && count ("update", true) == count ("update", false) + 1,
+               "auto-split: word-final syllable only");
+        // Processor level: ON sings fragments in order,
+        // display shows the fragment; gap skip word-unit.
+        {
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText ("sweet the");
+            setParam (p, P::autoSplitParameterID, 1.0f);
+            renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
+                               noteOffAt (0.35, 60) }, 0.45);
+            check (p.getDebugLastSungWord() == "swee",
+                   "auto-split: vowel fragment sings first");
+            renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
+                               noteOffAt (0.35, 60) }, 0.45);
+            check (p.getDebugLastSungWord() == "t"
+                   && p.getCurrentLyricDisplay().contains ("t  ("),
+                   "auto-split: coda fragment sings, display shows it");
+            // >300 ms gap after "swee" skips "t" to "the".
+            P p2; p2.prepareToPlay (SR, 512);
+            p2.setLyricsText ("sweet the");
+            setParam (p2, P::autoSplitParameterID, 1.0f);
+            renderEvents (p2, { noteOnAt (0.0, 60, 0.9f),
+                                noteOffAt (0.3, 60) }, 0.8);
+            renderEvents (p2, { noteOnAt (0.0, 60, 0.9f) }, 0.4);
+            check (p2.getDebugLastSungWord() == "the",
+                   "auto-split: gap skip stays word-unit");
+        }
+        // Carry-over + after-lyrics with ON: line 1 spills
+        // into the empty line, then after-lyrics sings.
+        {
+            P p; p.prepareToPlay (SR, 512);
+            p.setLyricsText ("sweet sound\n\n");
+            setParam (p, P::autoSplitParameterID, 1.0f);
+            const char* expected[] = { "swee", "t", "sou", "nd" };
+            bool ok = true;
+            for (int i = 0; i < 4; ++i)
+            {
+                renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
+                                   noteOffAt (0.3, 60) }, 0.4);
+                if (p.getDebugLastSungWord() != expected[i]) ok = false;
+            }
+            renderEvents (p, { noteOnAt (0.0, 60, 0.9f),
+                               noteOffAt (0.3, 60) }, 0.4);
+            check (ok && p.getDebugSungSyllableCount() == 5,
+                   "auto-split: carry-over fragments, then after-lyrics");
+        }
+        // Default off; old state without the entry restores
+        // off; CC35 toggles it.
+        {
+            P p; p.prepareToPlay (SR, 512);
+            check (getParam (p, P::autoSplitParameterID) == 0.0f,
+                   "auto-split default off");
+            setParam (p, P::autoSplitParameterID, 1.0f);
+            juce::MemoryBlock block;
+            p.getStateInformation (block);
+            auto xml = juce::AudioProcessor::getXmlFromBinary (
+                block.getData(), (int) block.getSize());
+            bool removed = false;
+            if (xml != nullptr)
+                for (int i = xml->getNumChildElements() - 1; i >= 0; --i)
+                {
+                    auto* child = xml->getChildElement (i);
+                    if (child->getStringAttribute ("id")
+                        == P::autoSplitParameterID)
+                    { xml->removeChildElement (child, true); removed = true; }
+                }
+            juce::MemoryBlock oldBlock;
+            if (xml != nullptr)
+                juce::AudioProcessor::copyXmlToBinary (*xml, oldBlock);
+            P q; q.prepareToPlay (SR, 512);
+            q.setStateInformation (oldBlock.getData(),
+                                   (int) oldBlock.getSize());
+            check (removed
+                   && getParam (q, P::autoSplitParameterID) == 0.0f,
+                   "old project state restores auto-split off");
+            renderEvents (q, { ccAt (0.0, 35, 127) }, 0.1);
+            check (getParam (q, P::autoSplitParameterID) == 1.0f,
+                   "auto-split: CC35 switches it on");
+        }
+        // Sample lyrics: hyphenated words are unaffected;
+        // plain stop/cluster words in the samples DO gain
+        // fragments with ON (reported, samples unchanged).
+        {
+            const auto examples = juce::File::getCurrentWorkingDirectory()
+                                      .getChildFile ("examples");
+            for (const auto& f : examples.findChildFiles (
+                     juce::File::findFiles, false, "*-lyrics.txt"))
+            {
+                const auto text = f.loadFileAsString();
+                int off = 0, on = 0;
+                for (const auto& l : keisoplug::parseLyrics (text).lines)
+                    off += (int) l.syllables.size();
+                for (const auto& l : keisoplug::parseLyrics (text, true).lines)
+                    on += (int) l.syllables.size();
+                std::printf ("INFO auto-split sample %s off %d on %d\n",
+                             f.getFileName().toRawUTF8(), off, on);
+            }
         }
     }
 
