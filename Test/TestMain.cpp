@@ -37,6 +37,21 @@ float getParam (P& p, const char* id)
 {
     return p.getValueTreeState().getRawParameterValue (id)->load();
 }
+// The three performance switches (v1.10.0: default ON,
+// preset-independent). Tests of pre-v1.10 behaviour set
+// them explicitly instead of relying on the default.
+void setSwitches (P& p, bool porta, bool mono, bool autoSplit)
+{
+    setParam (p, P::portamentoParameterID, porta ? 1.0f : 0.0f);
+    setParam (p, P::monoParameterID, mono ? 1.0f : 0.0f);
+    setParam (p, P::autoSplitParameterID, autoSplit ? 1.0f : 0.0f);
+}
+bool switchesAre (P& p, bool porta, bool mono, bool autoSplit)
+{
+    return getParam (p, P::portamentoParameterID) == (porta ? 1.0f : 0.0f)
+        && getParam (p, P::monoParameterID) == (mono ? 1.0f : 0.0f)
+        && getParam (p, P::autoSplitParameterID) == (autoSplit ? 1.0f : 0.0f);
+}
 
 struct Ev { int sample; juce::MidiMessage msg; };
 Ev noteOnAt (double t, int note, float vel = 0.9f, double sr = SR)
@@ -1419,6 +1434,7 @@ int main (int argc, char* argv[])
         // the previous line's leftover. Transport ppq advances
         // in <=1-beat steps, as in real playback.
         P p; p.prepareToPlay (SR, 512);
+        setSwitches (p, false, false, false); // pre-v1.10 assignment
         p.setLyricsText ("amazing grace\nhow sweet");
         auto noteAtPpq = [&] (double ppq)
         {
@@ -1457,6 +1473,7 @@ int main (int argc, char* argv[])
         // Default lyrics bar 3 is "grace how", bar 4 is
         // "sweet the".
         P p; p.prepareToPlay (SR, 512);
+        setSwitches (p, false, false, false);
         p.setTransportOverride (7.0, 3, 4, true); // bar 3 beat 2
         auto waitBuf = renderEvents (p, { noteOnAt (0.0, 60, 0.9f) }, 0.6);
         check (p.getDebugSungSyllableCount() == 0
@@ -1658,6 +1675,7 @@ int main (int argc, char* argv[])
         // Lines map to successive bars: remaining syllables
         // are discarded at the next lyric line's bar head.
         P p; p.prepareToPlay (SR, 512);
+        setSwitches (p, false, false, false);
         p.setLyricsText ("amazing grace\nhow sweet\nsound that");
         auto noteAtPpq = [&] (double ppq)
         {
@@ -1706,6 +1724,7 @@ int main (int argc, char* argv[])
                "lyrics: next line starts at the bar head");
         // Sync into a later line on playback start (bar head).
         P p2; p2.prepareToPlay (SR, 512);
+        setSwitches (p2, false, false, false);
         p2.setLyricsText ("grace\nhow\nsound");
         p2.setTransportOverride (6.0, 3, 4, true); // bar 3 head
         renderEvents (p2, { noteOnAt (0.0, 60, 0.9f),
@@ -1910,6 +1929,7 @@ int main (int argc, char* argv[])
     for (int engine = 0; engine < 3; ++engine)
     {
         P p; p.prepareToPlay (SR, 512);
+        setSwitches (p, false, false, false); // poly worst case
         setParam (p, P::engineParameterID, (float) engine);
         setParam (p, P::voicesParameterID, 4.0f);
         std::vector<Ev> ev;
@@ -1941,9 +1961,7 @@ int main (int argc, char* argv[])
             P::codaLevelParameterID, P::diphthongParameterID,
             P::glideParameterID, P::voicesParameterID, P::detuneParameterID,
             P::widthParameterID, P::vibratoRateParameterID,
-            P::vibratoDepthParameterID, P::velSensParameterID,
-            P::portamentoParameterID, P::monoParameterID,
-            P::autoSplitParameterID
+            P::vibratoDepthParameterID, P::velSensParameterID
         };
         bool allOk = true;
         for (int preset = 0; preset < 14; ++preset)
@@ -1965,7 +1983,7 @@ int main (int argc, char* argv[])
             if (std::abs (getParam (p, P::outputParameterID) + 6.0f) > 0.01f)
                 allOk = false;
         }
-        check (allOk, "all 14 presets set all 20 sound params, Output untouched");
+        check (allOk, "all 14 presets set all 17 sound params, Output untouched");
     }
 
     // --- Snapshot / A-B / user preset / program change ---
@@ -3665,13 +3683,13 @@ int main (int argc, char* argv[])
                    && statsOf (buf).finite,
                    "mono+porta: after-lyrics still sings");
         }
-        // Defaults off; old state without the new entries
-        // restores them off.
+        // Defaults on (v1.10.0); old state without the
+        // entries restores them on (the new default).
         {
             P p; p.prepareToPlay (SR, 512);
-            check (getParam (p, P::portamentoParameterID) == 0.0f
-                   && getParam (p, P::monoParameterID) == 0.0f,
-                   "portamento/mono default off");
+            check (getParam (p, P::portamentoParameterID) == 1.0f
+                   && getParam (p, P::monoParameterID) == 1.0f,
+                   "portamento/mono default on (v1.10.0)");
             setParam (p, P::portamentoParameterID, 1.0f);
             setParam (p, P::monoParameterID, 1.0f);
             juce::MemoryBlock block;
@@ -3695,9 +3713,9 @@ int main (int argc, char* argv[])
             q.setStateInformation (oldBlock.getData(),
                                    (int) oldBlock.getSize());
             check (removed
-                   && getParam (q, P::portamentoParameterID) == 0.0f
-                   && getParam (q, P::monoParameterID) == 0.0f,
-                   "old project state restores portamento/mono off");
+                   && getParam (q, P::portamentoParameterID) == 1.0f
+                   && getParam (q, P::monoParameterID) == 1.0f,
+                   "pre-v1.8 state restores portamento/mono on (new default)");
         }
     }
 
@@ -3822,12 +3840,12 @@ int main (int argc, char* argv[])
             check (ok && p.getDebugSungSyllableCount() == 5,
                    "auto-split: carry-over fragments, then after-lyrics");
         }
-        // Default off; old state without the entry restores
-        // off; CC35 toggles it.
+        // Default on (v1.10.0); old state without the
+        // entry restores on; CC35 toggles it.
         {
             P p; p.prepareToPlay (SR, 512);
-            check (getParam (p, P::autoSplitParameterID) == 0.0f,
-                   "auto-split default off");
+            check (getParam (p, P::autoSplitParameterID) == 1.0f,
+                   "auto-split default on (v1.10.0)");
             setParam (p, P::autoSplitParameterID, 1.0f);
             juce::MemoryBlock block;
             p.getStateInformation (block);
@@ -3849,8 +3867,11 @@ int main (int argc, char* argv[])
             q.setStateInformation (oldBlock.getData(),
                                    (int) oldBlock.getSize());
             check (removed
-                   && getParam (q, P::autoSplitParameterID) == 0.0f,
-                   "old project state restores auto-split off");
+                   && getParam (q, P::autoSplitParameterID) == 1.0f,
+                   "pre-v1.9 state restores auto-split on (new default)");
+            renderEvents (q, { ccAt (0.0, 35, 0) }, 0.1);
+            check (getParam (q, P::autoSplitParameterID) == 0.0f,
+                   "auto-split: CC35 switches it off");
             renderEvents (q, { ccAt (0.0, 35, 127) }, 0.1);
             check (getParam (q, P::autoSplitParameterID) == 1.0f,
                    "auto-split: CC35 switches it on");
@@ -3873,6 +3894,160 @@ int main (int argc, char* argv[])
                 std::printf ("INFO auto-split sample %s off %d on %d\n",
                              f.getFileName().toRawUTF8(), off, on);
             }
+        }
+    }
+
+
+    // --- v1.10.0: switches preset-independent, default on,
+    // per-line syllable counts ---
+    {
+        // Fresh instance: all three ON.
+        P p; p.prepareToPlay (SR, 512);
+        check (switchesAre (p, true, true, true),
+               "v1.10: fresh instance switches all on");
+        juce::AudioBuffer<float> buf (2, 512);
+        juce::MidiBuffer midi;
+        auto runBlock = [&] { buf.clear(); p.processBlock (buf, midi); };
+        // Factory presets never touch the switches, either way.
+        setSwitches (p, false, false, false);
+        bool factoryOk = true;
+        for (int preset = 0; preset < 14; ++preset)
+        {
+            setParam (p, P::presetParameterID, (float) preset);
+            p.requestPresetReapply (preset);
+            runBlock();
+            if (! switchesAre (p, false, false, false)) factoryOk = false;
+        }
+        setSwitches (p, true, false, true);
+        setParam (p, P::presetParameterID, 0.0f);
+        p.requestPresetReapply (0);
+        runBlock();
+        check (factoryOk && switchesAre (p, true, false, true),
+               "v1.10: factory presets leave switches untouched");
+        // Snapshot capture excludes them; applying an old
+        // snapshot that still carries them ignores them.
+        auto snap = p.captureParameterSnapshot();
+        check (snap.values.count (P::portamentoParameterID) == 0
+               && snap.values.count (P::monoParameterID) == 0
+               && snap.values.count (P::autoSplitParameterID) == 0,
+               "v1.10: snapshot capture excludes switches");
+        snap.values[P::portamentoParameterID] = 0.0f;
+        snap.values[P::monoParameterID] = 1.0f;
+        snap.values[P::autoSplitParameterID] = 0.0f;
+        p.applyParameterSnapshot (snap);
+        check (switchesAre (p, true, false, true),
+               "v1.10: old snapshot switch entries ignored on apply");
+        // A/B switching and A->B copy leave them alone.
+        p.setActiveABSlot (1);
+        setSwitches (p, false, true, false);
+        p.copyABSlotAToB();
+        p.setActiveABSlot (0);
+        check (switchesAre (p, false, true, false),
+               "v1.10: A/B switch and copy leave switches untouched");
+        p.setActiveABSlot (1);
+        check (switchesAre (p, false, true, false),
+               "v1.10: A/B switch back leaves switches untouched");
+        // User preset save/load leaves them alone.
+        const juce::String name = "ReviChoirEN Test Preset v110";
+        keisoplug::deleteUserPreset (name);
+        setSwitches (p, true, true, false);
+        check (p.saveUserPreset (name), "v1.10: user preset save");
+        setSwitches (p, false, false, true);
+        check (p.loadUserPreset (name)
+               && switchesAre (p, false, false, true),
+               "v1.10: user preset load leaves switches untouched");
+        check (p.deleteUserPreset (name), "v1.10: user preset delete");
+        // Preset-modified reference: toggling switches (and
+        // old reference entries for them) never modifies.
+        setParam (p, P::presetParameterID, 0.0f);
+        p.requestPresetReapply (0);
+        runBlock();
+        auto ref = p.getFactoryPresetReference (0);
+        setSwitches (p, false, false, false);
+        check (p.currentSettingsMatchReference (ref),
+               "v1.10: switch changes do not modify preset");
+        ref.values[P::portamentoParameterID] = 1.0f;
+        ref.values[P::monoParameterID] = 1.0f;
+        ref.values[P::autoSplitParameterID] = 1.0f;
+        check (p.currentSettingsMatchReference (ref),
+               "v1.10: old reference switch entries ignored");
+        // CC33/34/35 still write them.
+        renderEvents (p, { ccAt (0.0, 33, 127), ccAt (0.0, 34, 0),
+                           ccAt (0.0, 35, 127) }, 0.1);
+        check (switchesAre (p, true, false, true),
+               "v1.10: CC33/34/35 still write switches");
+        // Project state: saved state restores as saved,
+        // over multiple edit/save/restore rounds.
+        bool roundsOk = true;
+        const bool combos[3][3] = { { false, false, false },
+                                    { true, false, true },
+                                    { false, true, false } };
+        P cur; cur.prepareToPlay (SR, 512);
+        for (const auto& combo : combos)
+        {
+            setSwitches (cur, combo[0], combo[1], combo[2]);
+            juce::MemoryBlock block;
+            cur.getStateInformation (block);
+            P next; next.prepareToPlay (SR, 512);
+            next.setStateInformation (block.getData(),
+                                      (int) block.getSize());
+            if (! switchesAre (next, combo[0], combo[1], combo[2]))
+                roundsOk = false;
+            cur.setStateInformation (block.getData(),
+                                     (int) block.getSize());
+            if (! switchesAre (cur, combo[0], combo[1], combo[2]))
+                roundsOk = false;
+        }
+        check (roundsOk,
+               "v1.10: switch state survives save/restore rounds");
+    }
+    {
+        // Per-line syllable counts (right-edge display):
+        // Amazing line, empty carry-over line, hyphen line,
+        // kana line, unknown word. Auto Split on/off.
+        const auto kana = juce::String::fromUTF8 (
+            "\xe3\x83\x89\xe3\x83\xac\xe3\x83\x9f"); // do re mi
+        const juce::String text =
+            "amazing grace how sweet the sound\n"
+            "\n"
+            "swee-t gra-ce\n" + kana + "\nzxqw";
+        const auto off = keisoplug::lyricLineSyllableCounts (
+            keisoplug::parseLyrics (text, false));
+        const auto on = keisoplug::lyricLineSyllableCounts (
+            keisoplug::parseLyrics (text, true));
+        std::printf ("INFO v1.10 counts off %d %d %d %d %d / on %d %d %d %d %d\n",
+                     off[0], off[1], off[2], off[3], off[4],
+                     on[0], on[1], on[2], on[3], on[4]);
+        check (off == std::vector<int> { 8, 0, 4, 3, 1 }
+               && on == std::vector<int> { 10, 0, 4, 3, 1 },
+               "v1.10: line syllable counts off/on (empty=0)");
+        // Editor display path: counts follow the Auto Split
+        // parameter and the text; asterisk ignores switches.
+        P p; p.prepareToPlay (SR, 512);
+        p.setLyricsText (text);
+        std::unique_ptr<juce::AudioProcessorEditor> editorBase (
+            p.createEditor());
+        auto* editor = dynamic_cast<ReviChoirENAudioProcessorEditor*> (
+            editorBase.get());
+        check (editor != nullptr, "v1.10: editor created for counts");
+        if (editor != nullptr)
+        {
+            editor->refreshSyllableCounts();
+            check (editor->getDisplayedSyllableCounts()
+                       == std::vector<int> { 10, 0, 4, 3, 1 },
+                   "v1.10: editor counts with Auto Split on (default)");
+            setParam (p, P::autoSplitParameterID, 0.0f);
+            editor->refreshSyllableCounts();
+            check (editor->getDisplayedSyllableCounts()
+                       == std::vector<int> { 8, 0, 4, 3, 1 },
+                   "v1.10: editor counts update when Auto Split off");
+            editor->refreshPresetSelectionDisplay();
+            const auto shown = editor->getDisplayedPresetText();
+            setSwitches (p, false, false, false);
+            editor->refreshPresetSelectionDisplay();
+            check (! shown.contains ("*")
+                   && editor->getDisplayedPresetText() == shown,
+                   "v1.10: editor asterisk ignores switch changes");
         }
     }
 
