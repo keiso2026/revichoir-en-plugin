@@ -100,6 +100,15 @@
   （音節は進みません）。OFF（既定）は従来どおり和音が
   鳴ります。Mono＋Portamentoで単旋律を重ねて弾くと、
   ベロシティで滑る速さをコントロールできます
+- 自動コーダ分割（v1.9.0）：歌詞欄下のAuto SplitをONに
+  すると、sweetやsoundのように語尾が破裂音や子音の塊で
+  終わる単語は、歌詞にハイフンを入れなくても母音と
+  語尾子音の2音符に分かれて歌います（メロディは
+  sweeとtの2音符を打ち込んでください）。amazingや
+  graceのように伸ばせる子音で終わる単語は分かれません
+  （分けたいときはgra-ceのようにハイフンを入れて
+  ください）。OFF（既定）は従来どおりの割り当てです。
+  サンプル曲はOFFのまま再生してください
 - 楽器プラグインのためONチェックボックス／バイパス／Mixはありません
 - ファクトリープリセット14種、ユーザープリセット保存／削除
   （「User: 名前」表示）、A/B比較（A→Bコピー付き、DAWプロジェクト
@@ -147,12 +156,12 @@ Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.7.1 Mac build succeeded (GitHub Actions run #11,
-artifact ReviChoirEN-macOS-v1.7.1) and the voice-accumulation
-fix was confirmed in the DAW. v1.8.0 adds Portamento and
-Mono switches and reworks the sample-song phrasing;
-verified on Linux locally, waiting for ご主人様's separate
-GitHub upload / Mac build instruction.
+Status: v1.8.0 Mac build succeeded (GitHub Actions run #12,
+artifact ReviChoirEN-macOS-v1.8.0). v1.9.0 adds the Auto
+Split switch (plain words ending in a stop or consonant
+cluster take an extra coda-fragment note, no hyphens
+needed); verified on Linux locally, waiting for ご主人様's
+separate GitHub upload / Mac build instruction.
 See SPEC.md and PROGRESS.md.
 
 ## MIDI CC
@@ -180,6 +189,7 @@ onto the full parameter range.
 | 32 | Diphthong | 0-100 |
 | 33 | Portamento | off / on |
 | 34 | Mono | off / on |
+| 35 | Auto Split | off / on |
 | 74 | Formant | -50..+50 % |
 
 Engine and Voices are fixed when a note starts, so they have

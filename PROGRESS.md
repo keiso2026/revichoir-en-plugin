@@ -1,5 +1,52 @@
 # ReviChoir EN 進捗メモ
 
+## 現在地（2027-01-02、v1.9.0ローカル実装・未ビルド）
+
+- v1.8.0はGitHub反映・Macビルド成功済み（Actions実行#12、
+  成果物ReviChoirEN-macOS-v1.8.0）。
+- v1.9.0自動コーダ分割（2027-01-02、ご主人様の指示）：
+  歌詞欄下のStart bar／After lyrics行の右端にAuto Split
+  切り替えを追加（940×560維持）。既定OFFで従来の割り当て
+  のまま。ONではハイフンのない辞書語の語末音節のコーダが
+  破裂音／破擦音（p/b/t/d/k/g/ch/j）1つ、または子音の塊
+  （2つ以上）の語を母音＋コーダ断片の2ノートに自動分割
+  （sweet→swee/t、sound→sou/nd、like→li/ke、wretch→wre/tch。
+  断片はハイフン分割と同じ短いシュワで減衰）。伸ばせる
+  子音1つ（amazingのng、graceのs、wasのz、amのm等）は
+  分けない。ハイフン語は優先して二重分割なし。かな・
+  未知語・After lyrics・300msスキップ（語単位）・持ち越し
+  は不変。分割は語末音節だけ（beautiful 3→3、update 2→3）。
+  パラメーターは末尾追加（autoSplit。旧プロジェクトは
+  OFFで開くことをテストで確認）。ファクトリープリセット
+  14種は全20パラメーター明示設定でOFF。CC35＝Auto Split。
+  ON/OFF両方のパース結果を保持し、切り替え時に再パース
+  しない（演奏前の設定想定）。
+- 対象判定の実測：sweet/that/but/like/sound/found/blind/
+  lost/once/saved/wretch/findは全て1→2ノート。amazing 3、
+  grace/was/am/how/the/me/now/see各1で不変。
+- サンプル6曲の照合（歌詞txt・MIDIは変更なし）：ハイフン
+  語はONでも不変だが、ハイフンなしの破裂音・子音塊語が
+  残っているためONでは音節数が増える（Amazing Grace
+  37→41、Ode to Joy 66→78、Twinkle 46→52、Oh! Susanna
+  56→57、Silent Night 45→55、Jingle Bells 50→62）。
+  サンプル曲はOFFのまま再生する旨をSPEC/READMEに明記。
+- 検証：Linux全ターゲット（VST3／Standalone／Test／
+  Capture）ビルド成功。テスト352項目中351合格、不合格は
+  PAF最悪ケースCPUのみ（既知の共有VM要因）。試聴WAVは
+  samples/にautosplit-hyphen-manual.wav（how swee-t the
+  soun-d）／autosplit-on-plain.wav（歌詞は素のまま＋
+  Auto Split ON、同じ6音符演奏）／autosplit-off-long.wav
+  （OFF・1語1音符の長い音符）。ui-capture.png再撮影・
+  目視済み（Auto Split表示欠けなし、v1.9.0表示）。
+  公開テキスト実名grep 0件、商標名なし。
+- 変更ファイル：CMakeLists.txt、SPEC.md、README.md、
+  PROGRESS.md、Source/Lyrics.h、Source/PluginProcessor.h、
+  Source/PluginProcessor.cpp、Source/PluginEditor.h、
+  Source/PluginEditor.cpp、Test/TestMain.cpp（新規ファイル
+  なし）。samples/*.wavとui-capture.pngはローカル確認用。
+- GitHub反映・Macビルドは別途指示待ち。DAW確認（自動分割
+  の聞こえ方、ボタン配置）は未実施。
+
 ## 現在地（2027-01-02、v1.8.0ローカル実装・未ビルド）
 
 - v1.7.1はGitHub反映・Macビルド成功済み（Actions実行#11、
