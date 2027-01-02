@@ -1,5 +1,52 @@
 # ReviChoir EN 進捗メモ
 
+## 現在地（2027-01-02、v1.10.0ローカル実装・未ビルド）
+
+- v1.9.0はGitHub反映・Macビルド成功済み（Actions実行#13、
+  成果物ReviChoirEN-macOS-v1.9.0）。
+- v1.10.0（2027-01-02、ご主人様の指示）：
+  Portamento／Mono／Auto Splitの3スイッチをプリセットから
+  独立させ、起動時ONにした。実装方式はパラメーターのまま
+  スナップショット対象（snapIDs）から外す形で、CC33／34／35・
+  ホストオートメーション・プロジェクト保存／復元は従来
+  どおり。ファクトリー／ユーザー／A/Bいずれの読み込みでも
+  変わらず、変更でプリセット変更表示「 *」も付かない
+  （旧スナップショット／ユーザープリセットに残る3スイッチ
+  項目は読み込み・「 *」判定とも無視）。ファクトリー
+  プリセット14種は音色パラメーター17個を明示設定。
+  OFFで保存したソングはOFFで復元され、v1.8.0／v1.9.0より
+  前のソング（項目なし）はONで開く。
+- 行ごとの音節数表示：歌詞欄の右端（行番号ガターと逆側、
+  専用余白44px）に各行の音節数＝必要なノート数を表示。
+  Auto Split ON/OFFで即更新。空行（持ち越し）は「-」。
+  実測例：amazing grace how sweet the sound はOFF 8／ON 10、
+  空行0、swee-t gra-ce 4、かな3モーラ3、未知語1。
+  初期歌詞（Auto Split ON）では amazing 3、空行-、
+  grace how 2、sweet the 3、sound that 4 等と表示される
+  ことをui-capture.pngで目視確認（v1.10.0表示、3スイッチ
+  ON表示、溢れ・重なり・欠けなし）。
+- サンプル6曲はAuto Split OFF前提のまま（歌詞txt・MIDI
+  変更なし）。起動時ONのため再生時はOFFにする旨を
+  README（自動コーダ分割の項とサンプル曲の使い方）に明記。
+- 検証：テスト371項目中370合格、不合格はPAF最悪ケース
+  CPUのみ（実時間の136%、既知の共有VM要因。FOF 38%、
+  VOSIM 79%は合格）。新規回帰：起動時ON、全ファクトリー
+  プリセットで不変、スナップショット除外と旧項目無視、
+  A/B・ユーザープリセットで不変、「 *」不付与、CC33/34/35、
+  保存・復元3往復、音節数表示（パース照合＋エディタ経路）。
+  旧挙動前提の既存テスト（小節同期4件、CPU最悪ケース）は
+  3スイッチを明示OFFにして維持。公開テキスト実名grep
+  0件、商標名なし。
+- 変更ファイル：CMakeLists.txt、SPEC.md、README.md、
+  PROGRESS.md、Source/Lyrics.h、Source/PluginProcessor.h、
+  Source/PluginProcessor.cpp、Source/PluginEditor.h、
+  Source/PluginEditor.cpp、Test/TestMain.cpp（新規ファイル
+  なし）。ui-capture.pngはローカル確認用。あわせて
+  CMakeLists.txtのテスト／キャプチャ用VersionStringの
+  古い1.8.0表記を1.10.0に修正。
+- GitHub反映・Macビルドは別途指示待ち。DAW確認（3スイッチ
+  独立・起動時ON、右端音節数の見やすさ）は未実施。
+
 ## 現在地（2027-01-02、v1.9.0ローカル実装・未ビルド）
 
 - v1.8.0はGitHub反映・Macビルド成功済み（Actions実行#12、

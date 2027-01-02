@@ -92,13 +92,13 @@
   決まり、高いほど速く（vel 127で約30ms）、低いほど
   ゆっくり（vel 64で約120ms、vel 1で約300ms）なります。
   このときベロシティは時間だけに使い、音量は前の音から
-  引き継ぎます。OFF（既定）は従来どおりのクロスフェード
-  です。重なっていない音符では滑りません
+  引き継ぎます。OFFは従来どおりのクロスフェードです。
+  重なっていない音符では滑りません。起動時はONです
 - モノフォニック（v1.8.0）：MonoをONにすると同時に鳴る
   音程は1つだけになり、後から入った音符が優先します。
   現在の音を離すと、まだ押さえている前の音へ戻ります
-  （音節は進みません）。OFF（既定）は従来どおり和音が
-  鳴ります。Mono＋Portamentoで単旋律を重ねて弾くと、
+  （音節は進みません）。OFFは従来どおり和音が鳴ります。
+  起動時はONです。Mono＋Portamentoで単旋律を重ねて弾くと、
   ベロシティで滑る速さをコントロールできます
 - 自動コーダ分割（v1.9.0）：歌詞欄下のAuto SplitをONに
   すると、sweetやsoundのように語尾が破裂音や子音の塊で
@@ -107,8 +107,16 @@
   sweeとtの2音符を打ち込んでください）。amazingや
   graceのように伸ばせる子音で終わる単語は分かれません
   （分けたいときはgra-ceのようにハイフンを入れて
-  ください）。OFF（既定）は従来どおりの割り当てです。
-  サンプル曲はOFFのまま再生してください
+  ください）。OFFは従来どおりの割り当てです。起動時は
+  ONです。サンプル曲はOFF前提で作ってあるため、再生
+  するときはAuto SplitをOFFにしてください
+- Portamento／Mono／Auto Splitはプリセットとは独立で、
+  プリセットを切り替えても変わりません（v1.10.0）。
+  起動時は3つともONです
+- 歌詞欄の右端の数字は、その行（小節）に必要なノート数
+  です（v1.10.0）。Auto SplitのON/OFFで変わる行は現在の
+  設定に応じた数になります。空行（持ち越し小節）は
+  「-」と表示されます
 - 楽器プラグインのためONチェックボックス／バイパス／Mixはありません
 - ファクトリープリセット14種、ユーザープリセット保存／削除
   （「User: 名前」表示）、A/B比較（A→Bコピー付き、DAWプロジェクト
@@ -116,8 +124,9 @@
 - サンプル曲（examples/、v1.7.0で5曲追加し計6曲）：
   各曲にメロディMIDIと歌詞テキスト（.txt）があります。
   使い方は、MIDIをDAWに読み込み、歌詞テキストを
-  プラグインのOpen...で読み込み、Start bar 1のまま
-  1小節目から再生してください。全曲Cメジャー、曲頭は
+  プラグインのOpen...で読み込み、Auto SplitをOFFにし
+  （起動時はONです。サンプルはOFF前提です）、Start bar 1
+  のまま1小節目から再生してください。全曲Cメジャー、曲頭は
   1小節目＝歌詞1行目です。編曲はいずれも自前の単旋律のみで、
   既存の楽譜・MIDIは使っていません。
   - Amazing Grace（90BPM、3/4）：作詞John Newton
@@ -156,11 +165,12 @@ Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.8.0 Mac build succeeded (GitHub Actions run #12,
-artifact ReviChoirEN-macOS-v1.8.0). v1.9.0 adds the Auto
-Split switch (plain words ending in a stop or consonant
-cluster take an extra coda-fragment note, no hyphens
-needed); verified on Linux locally, waiting for ご主人様's
+Status: v1.9.0 Mac build succeeded (GitHub Actions run #13,
+artifact ReviChoirEN-macOS-v1.9.0). v1.10.0 makes the
+Portamento / Mono / Auto Split switches independent of
+presets (on at startup) and shows each lyric line's
+syllable (note) count at the right edge of the lyrics
+field; verified on Linux locally, waiting for ご主人様's
 separate GitHub upload / Mac build instruction.
 See SPEC.md and PROGRESS.md.
 
