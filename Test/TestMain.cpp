@@ -589,8 +589,80 @@ int renderSamples (const juce::File& dir)
     write ("autosplit-hyphen-manual.wav", renderAutoSplit (0));
     write ("autosplit-on-plain.wav", renderAutoSplit (1));
     write ("autosplit-off-long.wav", renderAutoSplit (2));
+    // Accent-reduction comparison (v1.11.0): Amazing Grace
+    // opening, Auto Split / Mono / Portamento ON, fragment
+    // notes at low velocity and notes overlapping by 70 ms
+    // (the user's DAW performance style). The same render
+    // code produced accent-amazing-old.wav before the
+    // v1.11.0 changes; this writes the new one.
+    {
+        P p; p.prepareToPlay (SR, 512);
+        p.setLyricsText ("amazing\n\ngrace how\nsweet the\n"
+                         "sound that\nsaved a\nwretch like\nme I");
+        setSwitches (p, true, true, true);
+        const double beat = 60.0 / 90.0;
+        struct N { double ppq, beats; int pitch; float vel; };
+        const std::vector<N> notes = {
+            { 2.0, 1.0, 55, 0.85f },                    // A-
+            { 3.0, 2.0, 60, 0.9f }, { 5.0, 1.0, 64, 0.85f },
+            { 6.0, 2.0, 60, 0.9f }, { 8.0, 1.0, 64, 0.85f },
+            { 9.0, 1.6, 62, 0.9f }, { 10.6, 0.4, 62, 0.25f },
+            { 11.0, 1.0, 60, 0.8f },
+            { 12.0, 1.6, 57, 0.9f }, { 13.6, 0.4, 57, 0.2f },
+            { 14.0, 0.6, 55, 0.85f }, { 14.6, 0.4, 55, 0.25f },
+            { 15.0, 1.6, 60, 0.9f }, { 16.6, 0.4, 60, 0.25f },
+            { 17.0, 1.0, 64, 0.8f },
+            { 18.0, 1.6, 67, 0.9f }, { 19.6, 0.4, 67, 0.25f },
+            { 20.0, 0.6, 64, 0.85f }, { 20.6, 0.4, 64, 0.25f },
+            { 21.0, 2.0, 62, 0.9f }, { 23.0, 1.0, 55, 0.85f },
+        };
+        std::vector<Ev> ev;
+        for (const auto& n : notes)
+        {
+            const double t = 0.10 + n.ppq * beat;
+            ev.push_back (noteOnAt (t, n.pitch, n.vel));
+            // 70 ms overlap into the next note (legato).
+            ev.push_back (noteOffAt (t + n.beats * beat + 0.07,
+                                     n.pitch));
+        }
+        std::stable_sort (ev.begin(), ev.end(),
+                          [] (const Ev& a, const Ev& b)
+                          { return a.sample < b.sample; });
+        const double seconds = 0.10 + 24.0 * beat + 0.8;
+        const int total = (int) std::llround (seconds * SR);
+        juce::AudioBuffer<float> out (2, total);
+        out.clear();
+        const int bs = 512;
+        juce::AudioBuffer<float> buf (2, bs);
+        size_t ei = 0;
+        for (int pos = 0; pos < total; pos += bs)
+        {
+            const int n = juce::jmin (bs, total - pos);
+            p.setTransportOverride ((pos / SR - 0.10) / beat,
+                                    3, 4, true);
+            buf.clear();
+            juce::MidiBuffer midi;
+            while (ei < ev.size() && ev[ei].sample < pos + n)
+            {
+                midi.addEvent (ev[ei].msg,
+                               juce::jlimit (0, n - 1,
+                                             ev[ei].sample - pos));
+                ++ei;
+            }
+            juce::AudioBuffer<float> view (
+                buf.getArrayOfWritePointers(), 2, n);
+            p.processBlock (view, midi);
+            for (int ch = 0; ch < 2; ++ch)
+                out.copyFrom (ch, pos, view, ch, 0, n);
+        }
+        const auto st = statsOf (out);
+        std::printf ("INFO accent amazing sung %d peak %.3f "
+                     "rms %.3f\n", p.getDebugSungSyllableCount(),
+                     st.peak, st.rms);
+        write ("accent-amazing-new.wav", out);
+    }
     std::printf ("%d sample files written\n", written);
-    return written == 14 ? 0 : 1;
+    return written == 15 ? 0 : 1;
 }
 
 // Renders a slice of an example MIDI file (melody only; lyrics
@@ -899,6 +971,7 @@ int main (int argc, char* argv[])
     for (int engine = 0; engine < 3; ++engine)
     {
         auto p = makeProc (engine);
+        p->setLyricsText ("grace"); // stressed syllable
         auto buf = renderEvents (*p, { noteOnAt (0.02, 60, 0.9f) }, 1.2);
         auto s = statsOf (buf, 0.6, 1.1);
         std::printf ("INFO level %s note60 vowel ah peak %.3f rms %.3f mean %.5f\n",
@@ -1021,7 +1094,7 @@ int main (int argc, char* argv[])
         check (cent[0] > cent[1] + 1500.0, "s centroid well above sh");
         check (cent[1] < 5500.0 && cent[0] < 9500.0,
                "fricative centroids in speech range (not >10 kHz)");
-        check (rms[2] > rms[3] * 1.10, "th exaggerated above f level");
+        check (rms[2] > rms[3], "th still above f level (v1.11 flatter)");
         check (rms[1] > 0.05, "sh onset noise audible level"); // after -5.2 dB master trim
     }
     {
@@ -1378,9 +1451,9 @@ int main (int argc, char* argv[])
                && splitExtra[3].onset[0] == Cons::L
                && syl ("yester-day").size() == 3,
                "cmudict: hyphen split works on dictionary words");
-        // Initial lyrics unchanged: 28 syllables, override
-        // entries (grace, weak "the") keep gain 1.0 and
-        // their hand-made pronunciation.
+        // Initial lyrics: 28 syllables, override entries
+        // keep their hand-made pronunciation; since
+        // v1.11.0 weak "the" carries gain 0.47 (-6.5 dB).
         const auto initial = parseLyrics (defaultLyricsText());
         int total = 0;
         for (const auto& line : initial.lines)
@@ -1394,7 +1467,7 @@ int main (int argc, char* argv[])
                && graceLine[0].gain == 1.0f
                && sweetLine[1].onset[0] == Cons::DH
                && sweetLine[1].vowel == lyricvowel::SCHWA
-               && sweetLine[1].gain == 1.0f,
+               && sweetLine[1].gain == 0.47f,
                "cmudict: initial lyrics pronunciation unchanged");
         // Parse speed: 200 lines of dictionary words.
         juce::String big;
@@ -4049,6 +4122,82 @@ int main (int argc, char* argv[])
                    && editor->getDisplayedPresetText() == shown,
                    "v1.10: editor asterisk ignores switch changes");
         }
+    }
+
+    // --- Accent reduction (v1.11.0) ---
+    {
+        // Stress gains / reduction at parse level.
+        const auto amazing = keisoplug::parseLyrics ("amazing the beautiful")
+                                 .lines[0].syllables;
+        const auto kana = keisoplug::parseLyrics (juce::String::fromUTF8 (
+            "\xe3\x83\x89\xe3\x83\xac\xe3\x83\x9f")).lines[0].syllables;
+        check (amazing.size() == 7
+               && amazing[0].gain == 0.53f && amazing[1].gain == 1.0f
+               && amazing[2].gain == 0.53f
+               && amazing[2].reduction > 0.5f
+               && amazing[3].gain == 0.47f
+               && amazing[5].gain == 0.53f
+               && amazing[5].reduction > 0.5f
+               && kana[0].gain == 1.0f && kana[0].reduction == 0.0f,
+               "v1.11: stress gain/reduction parse (kana untouched)");
+        // Weak syllable RMS well under stressed, same
+        // velocity, legato overlap (no compounding).
+        P p; p.prepareToPlay (SR, 512);
+        p.setLyricsText ("grace the grace");
+        setSwitches (p, true, true, false);
+        auto buf = renderEvents (p, {
+            noteOnAt (0.05, 60, 0.9f), noteOffAt (0.92, 60),
+            noteOnAt (0.85, 62, 0.9f), noteOffAt (1.72, 62),
+            noteOnAt (1.65, 64, 0.9f), noteOffAt (2.52, 64) }, 2.8);
+        const double grace1 = statsOf (buf, 0.45, 0.80).rms;
+        const double theRms = statsOf (buf, 1.25, 1.60).rms;
+        const double grace2 = statsOf (buf, 2.05, 2.45).rms;
+        std::printf ("INFO v1.11 grace/the/grace rms %.4f %.4f %.4f\n",
+                     grace1, theRms, grace2);
+        check (theRms < grace1 * 0.55 && grace2 > grace1 * 0.75,
+               "v1.11: weak syllable quiet, stress does not compound");
+        // Coda fragment: low velocity under portamento
+        // sets fragment volume; schwa tail near silent;
+        // cluster fragment not gap-skipped on same-pitch
+        // retrigger after an overlap chain.
+        P q; q.prepareToPlay (SR, 512);
+        q.setLyricsText ("sweet the sound that");
+        setSwitches (q, true, true, true);
+        auto qbuf = renderEvents (q, {
+            noteOnAt (0.05, 62, 0.9f), noteOffAt (1.12, 62),
+            noteOnAt (1.05, 62, 0.25f), noteOffAt (1.39, 62),
+            noteOnAt (1.32, 60, 0.8f), noteOffAt (2.06, 60),
+            noteOnAt (1.99, 57, 0.9f), noteOffAt (3.06, 57),
+            noteOnAt (2.99, 57, 0.2f), noteOffAt (3.33, 57) }, 3.6);
+        const double souRms = statsOf (qbuf, 2.35, 2.90).rms;
+        const double ndEarly = statsOf (qbuf, 3.02, 3.16).rms;
+        const double ndLate = statsOf (qbuf, 3.20, 3.32).rms;
+        std::printf ("INFO v1.11 sou/nd-early/nd-late rms "
+                     "%.4f %.4f %.4f last %s\n",
+                     souRms, ndEarly, ndLate,
+                     q.getDebugLastSungWord().toRawUTF8());
+        check (q.getDebugLastSungWord() == "nd",
+               "v1.11: cluster fragment not gap-skipped (retrigger)");
+        check (ndLate < souRms * 0.12 && ndEarly > ndLate * 2.0,
+               "v1.11: fragment ends on consonant, schwa tail low");
+        // Diphthong glide continuity: F2 moves in small
+        // steps, no late jump.
+        auto dsp = makeDsp (0);
+        renderDspEvents (*dsp,
+            { sylEv (0.05, 62, syl ({ cH }, vAH, {}, cW)) }, 0.15);
+        float prevF2 = dsp->getFormantFreq (1);
+        float maxStep = 0.0f;
+        for (int i = 0; i < 25; ++i)
+        {
+            renderDspEvents (*dsp, {}, 0.02);
+            const float f2 = dsp->getFormantFreq (1);
+            maxStep = std::max (maxStep, std::abs (f2 - prevF2));
+            prevF2 = f2;
+        }
+        std::printf ("INFO v1.11 how glide F2 end %.0f "
+                     "max 20ms step %.0f Hz\n", prevF2, maxStep);
+        check (prevF2 < 1000.0f && maxStep < 90.0f,
+               "v1.11: aU glide continuous, no two-vowel jump");
     }
 
     std::printf ("%d checks, %d failures\n", checks, failures);
