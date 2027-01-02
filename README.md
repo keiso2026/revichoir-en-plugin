@@ -30,8 +30,8 @@
   （2027-01-01取得）で、ライセンスはBSD 2-clauseです
   （著作権表示・免責文はCMUDICT-LICENSE.txtに同梱）。
   複数発音のある単語は最初の発音を使います（readは/red/）。
-  強勢は音量に反映されます（主強勢0dB、副強勢-2dB、
-  無強勢-4dB）。Amazing Grace 1番の22語は従来の発音を
+  強勢は音量に反映されます（主強勢0dB、副強勢-3dB、
+  無強勢-5.5dB。弱音節の母音はシュワ寄りに寄ります）。Amazing Grace 1番の22語は従来の発音を
   優先します（the/aの弱形など）。辞書にない単語は赤字で
   表示され「la」で代用発音します
 - ハイフン手動分割（v1.6.0）：辞書にある単語をハイフンで
@@ -117,6 +117,14 @@
   です（v1.10.0）。Auto SplitのON/OFFで変わる行は現在の
   設定に応じた数になります。空行（持ち越し小節）は
   「-」と表示されます
+- 英語のなまり感軽減（v1.11.0）：弱い音節（the、a、
+  amazingの両端など）は小さく曖昧な母音で歌い、強い
+  音節との対比が付きます。語尾子音の断片（swee-tのt等）
+  は「トゥ／ドゥ」にならず子音で終わります。断片の
+  ノートのベロシティを下げると断片自体が小さくなります
+  （ポルタメント中でも効きます）。how／like／grace等の
+  二重母音は2つの母音に分かれず滑らかに移ります。
+  かな入力は従来どおりです
 - 楽器プラグインのためONチェックボックス／バイパス／Mixはありません
 - ファクトリープリセット14種、ユーザープリセット保存／削除
   （「User: 名前」表示）、A/B比較（A→Bコピー付き、DAWプロジェクト
@@ -165,13 +173,15 @@ Formats: VST3 / AU / Standalone (JUCE 8.0.10).
 Minimum macOS: Intel 10.13 or later / Apple Silicon 11 or later
 (deployment target 10.13, verified with vtool after a Mac build).
 
-Status: v1.9.0 Mac build succeeded (GitHub Actions run #13,
-artifact ReviChoirEN-macOS-v1.9.0). v1.10.0 makes the
-Portamento / Mono / Auto Split switches independent of
-presets (on at startup) and shows each lyric line's
-syllable (note) count at the right edge of the lyrics
-field; verified on Linux locally, waiting for ご主人様's
-separate GitHub upload / Mac build instruction.
+Status: v1.10.0 Mac build succeeded (GitHub Actions
+run #14, artifact ReviChoirEN-macOS-v1.10.0). v1.11.0
+reduces the Japanese-accented (katakana-English) feel:
+unstressed syllables are quieter and schwa-like, coda
+fragments end on the consonant (their note velocity now
+sets their volume even under portamento), and diphthongs
+glide continuously; verified on Linux locally, waiting
+for ご主人様's separate GitHub upload / Mac build
+instruction.
 See SPEC.md and PROGRESS.md.
 
 ## MIDI CC
