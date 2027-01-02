@@ -164,26 +164,33 @@ ReviChoirENAudioProcessor::createParameterLayout()
         juce::ParameterID { presetParameterID, 1 }, "Preset",
         factoryPresetNames(), 0));
     // Portamento (v1.8.0), appended last so every existing
-    // parameter keeps its ID and position; old projects and
-    // presets simply have no entry and read the default
-    // (off = the pre-v1.8.0 crossfade behaviour).
+    // parameter keeps its ID and position. Since v1.10.0
+    // the three performance switches (Portamento / Mono /
+    // Auto Split) default ON on a fresh instance and are
+    // independent of presets (see snapIDs below): they
+    // stay ordinary parameters so CC33/34/35, host
+    // automation and project save/restore keep working
+    // exactly as before, and a project saved with them
+    // off still restores off. A project saved before
+    // v1.8.0/v1.9.0 has no entry and reads the new
+    // default (on).
     layout.add (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { portamentoParameterID, 1 }, "Portamento",
-        false));
+        true));
     // Monophonic mode (v1.8.0), likewise appended.
-    // Default off = polyphonic as before.
     layout.add (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { monoParameterID, 1 }, "Mono",
-        false));
-    // Auto Split (v1.9.0), likewise appended. Default off
-    // = lyrics assign exactly as before, so existing songs
-    // keep their note assignment; on, a plain word ending
-    // in a stop/affricate or consonant cluster takes an
-    // extra coda-fragment note ("sweet" = swee + t) with
-    // no hyphens needed in the lyrics.
+        true));
+    // Auto Split (v1.9.0), likewise appended: on, a plain
+    // word ending in a stop/affricate or consonant
+    // cluster takes an extra coda-fragment note
+    // ("sweet" = swee + t) with no hyphens needed in the
+    // lyrics. Note the bundled sample songs assume it
+    // OFF (their lyrics already hyphen-split); README
+    // says so.
     layout.add (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { autoSplitParameterID, 1 }, "Auto Split",
-        false));
+        true));
     return layout;
 }
 
@@ -197,10 +204,15 @@ namespace
 {
 // Parameters captured in A/B snapshots and user presets. Output is
 // deliberately NOT in this list: preset changes must not reset the
-// output level, and A/B must not mix in a volume difference. A
-// snapshot file containing an "output" entry has it ignored,
-// because apply only reads the IDs below. Output is still
-// saved/restored as part of the DAW project state (whole APVTS).
+// output level, and A/B must not mix in a volume difference. Since
+// v1.10.0 (user request) Portamento / Mono / Auto Split are not in
+// this list either: they are performance switches, independent of
+// presets, so factory / user / A/B loads never change them and
+// changing them never marks a preset modified (" *"). A snapshot
+// file containing entries for any of these (saved by an older
+// version) has them ignored, because apply only reads the IDs
+// below. They are still saved/restored as part of the DAW project
+// state (whole APVTS), and CC33/34/35 still write them.
 const char* const snapIDs[] = {
     ReviChoirENAudioProcessor::engineParameterID,
     ReviChoirENAudioProcessor::formantParameterID,
@@ -218,10 +230,7 @@ const char* const snapIDs[] = {
     ReviChoirENAudioProcessor::widthParameterID,
     ReviChoirENAudioProcessor::vibratoRateParameterID,
     ReviChoirENAudioProcessor::vibratoDepthParameterID,
-    ReviChoirENAudioProcessor::velSensParameterID,
-    ReviChoirENAudioProcessor::portamentoParameterID,
-    ReviChoirENAudioProcessor::monoParameterID,
-    ReviChoirENAudioProcessor::autoSplitParameterID
+    ReviChoirENAudioProcessor::velSensParameterID
 };
 } // namespace
 
@@ -320,8 +329,10 @@ void ReviChoirENAudioProcessor::applyPresetIfChanged()
 namespace
 {
 // Factory preset values in snapIDs order (SPEC section 7: every
-// preset sets ALL nineteen sound parameters, Engine included;
-// Output and the selected syllable are never touched). One
+// preset sets ALL seventeen sound parameters, Engine included;
+// Output, the selected syllable and - since v1.10.0 - the
+// Portamento / Mono / Auto Split switches are never touched).
+// One
 // table feeds both applyFactoryPreset() and the preset-modified
 // reference, so the " *" indicator can never disagree with
 // what applying the preset does.
@@ -329,37 +340,35 @@ struct FactoryPresetValues
 {
     float engine, formant, bandwidth, grain, brightness, breath,
           consLevel, consTime, codaLevel, diphthong, glide, voices,
-          detune, width, vibRate, vibDepth, velSens, portamento, mono,
-          autoSplit;
+          detune, width, vibRate, vibDepth, velSens;
 };
-//        eng form  bw grain bright breath consL consT codaL diph glide voi det width vibR  vibD velS porta mono autoSplit
+//        eng form  bw grain bright breath consL consT codaL diph glide voi det width vibR  vibD velS
 const FactoryPresetValues factoryPresets[14] = {
-    { 0,   0, 100, 50, 50, 20,  0, 100,  0, 70, 60, 3, 12, 60, 5.5f, 25, 70, 0, 0, 0 }, // 001 FOF Choir (default)
-    { 0,  10,  90, 55, 60, 15,  0, 100,  0, 80, 80, 1,  0, 20, 5.8f, 45, 80, 0, 0, 0 }, // 002 Soprano Solo
-    { 0,  -5, 110, 40, 45, 35, -2, 110, -2, 60, 90, 4, 18, 90, 5.2f, 30, 60, 0, 0, 0 }, // 003 Cathedral Choir
-    { 1,   0, 100, 50, 50, 15,  0, 100,  0, 70, 60, 3, 12, 60, 5.5f, 25, 70, 0, 0, 0 }, // 004 VOSIM Choir
-    { 1,  -5,  80, 65, 55,  5, -6,  90, -6, 50, 40, 2,  6, 40, 5.5f, 10, 60, 0, 0, 0 }, // 005 VOSIM Organ Voice
-    { 2,   0, 100, 50, 55, 20,  0, 100,  0, 70, 60, 3, 12, 60, 5.5f, 25, 70, 0, 0, 0 }, // 006 PAF Choir
-    { 2,   8,  90, 60, 65, 12,  0, 100,  0, 80, 70, 1,  0, 20, 5.8f, 40, 80, 0, 0, 0 }, // 007 PAF Solo
-    { 0,  35, 100, 55, 65, 25,  2, 100,  2, 80, 50, 3, 14, 60, 6.0f, 30, 70, 0, 0, 0 }, // 008 Child Choir
-    { 0, -30, 110, 45, 35, 12, -2, 110, -2, 60, 80, 3, 10, 55, 5.0f, 20, 70, 0, 0, 0 }, // 009 Deep Choir
-    { 0,   5, 120, 35, 40, 85, -4, 110, -4, 70, 70, 3, 12, 70, 5.5f, 15, 60, 0, 0, 0 }, // 010 Whisper Choir
-    { 0,  12,  90, 80, 90, 18,  2,  95,  2, 80, 50, 3, 12, 65, 5.6f, 25, 75, 0, 0, 0 }, // 011 Bright Choir
-    { 0, -12, 150, 30, 20, 15, -3, 110, -3, 60, 80, 4, 14, 70, 5.2f, 25, 65, 0, 0, 0 }, // 012 Dark Choir
-    { 0,   0,  95, 55, 60, 15,  4, 120,  4, 80, 50, 3, 10, 55, 5.5f, 20, 75, 0, 0, 0 }, // 013 Clear Diction
-    { 0,   0, 110, 40, 45, 25, -6,  90, -6, 60, 80, 3, 14, 70, 5.5f, 30, 65, 0, 0, 0 }, // 014 Soft Diction
+    { 0,   0, 100, 50, 50, 20,  0, 100,  0, 70, 60, 3, 12, 60, 5.5f, 25, 70 }, // 001 FOF Choir (default)
+    { 0,  10,  90, 55, 60, 15,  0, 100,  0, 80, 80, 1,  0, 20, 5.8f, 45, 80 }, // 002 Soprano Solo
+    { 0,  -5, 110, 40, 45, 35, -2, 110, -2, 60, 90, 4, 18, 90, 5.2f, 30, 60 }, // 003 Cathedral Choir
+    { 1,   0, 100, 50, 50, 15,  0, 100,  0, 70, 60, 3, 12, 60, 5.5f, 25, 70 }, // 004 VOSIM Choir
+    { 1,  -5,  80, 65, 55,  5, -6,  90, -6, 50, 40, 2,  6, 40, 5.5f, 10, 60 }, // 005 VOSIM Organ Voice
+    { 2,   0, 100, 50, 55, 20,  0, 100,  0, 70, 60, 3, 12, 60, 5.5f, 25, 70 }, // 006 PAF Choir
+    { 2,   8,  90, 60, 65, 12,  0, 100,  0, 80, 70, 1,  0, 20, 5.8f, 40, 80 }, // 007 PAF Solo
+    { 0,  35, 100, 55, 65, 25,  2, 100,  2, 80, 50, 3, 14, 60, 6.0f, 30, 70 }, // 008 Child Choir
+    { 0, -30, 110, 45, 35, 12, -2, 110, -2, 60, 80, 3, 10, 55, 5.0f, 20, 70 }, // 009 Deep Choir
+    { 0,   5, 120, 35, 40, 85, -4, 110, -4, 70, 70, 3, 12, 70, 5.5f, 15, 60 }, // 010 Whisper Choir
+    { 0,  12,  90, 80, 90, 18,  2,  95,  2, 80, 50, 3, 12, 65, 5.6f, 25, 75 }, // 011 Bright Choir
+    { 0, -12, 150, 30, 20, 15, -3, 110, -3, 60, 80, 4, 14, 70, 5.2f, 25, 65 }, // 012 Dark Choir
+    { 0,   0,  95, 55, 60, 15,  4, 120,  4, 80, 50, 3, 10, 55, 5.5f, 20, 75 }, // 013 Clear Diction
+    { 0,   0, 110, 40, 45, 25, -6,  90, -6, 60, 80, 3, 14, 70, 5.5f, 30, 65 }, // 014 Soft Diction
 };
 } // namespace
 
 void ReviChoirENAudioProcessor::applyFactoryPreset (int index)
 {
     const auto& pr = factoryPresets[juce::jlimit (0, 13, index)];
-    const float values[20] = { pr.engine, pr.formant, pr.bandwidth,
+    const float values[17] = { pr.engine, pr.formant, pr.bandwidth,
         pr.grain, pr.brightness, pr.breath, pr.consLevel, pr.consTime,
         pr.codaLevel, pr.diphthong, pr.glide, pr.voices, pr.detune,
-        pr.width, pr.vibRate, pr.vibDepth, pr.velSens, pr.portamento, pr.mono,
-        pr.autoSplit };
-    for (int i = 0; i < 20; ++i)
+        pr.width, pr.vibRate, pr.vibDepth, pr.velSens };
+    for (int i = 0; i < 17; ++i)
         setParameterValue (snapIDs[i], values[i]);
 }
 
@@ -369,12 +378,11 @@ ReviChoirENAudioProcessor::getFactoryPresetReference (int index) const
     keisoplug::ParameterSnapshot s;
     s.initialised = true;
     const auto& pr = factoryPresets[juce::jlimit (0, 13, index)];
-    const float values[20] = { pr.engine, pr.formant, pr.bandwidth,
+    const float values[17] = { pr.engine, pr.formant, pr.bandwidth,
         pr.grain, pr.brightness, pr.breath, pr.consLevel, pr.consTime,
         pr.codaLevel, pr.diphthong, pr.glide, pr.voices, pr.detune,
-        pr.width, pr.vibRate, pr.vibDepth, pr.velSens, pr.portamento, pr.mono,
-        pr.autoSplit };
-    for (int i = 0; i < 20; ++i)
+        pr.width, pr.vibRate, pr.vibDepth, pr.velSens };
+    for (int i = 0; i < 17; ++i)
         s.values[snapIDs[i]] = values[i];
     return s;
 }
@@ -393,9 +401,15 @@ bool ReviChoirENAudioProcessor::currentSettingsMatchReference (
         return true;
     for (const auto& [id, value] : reference.values)
     {
-        // Output and the preset selector are outside presets, so
-        // changing them alone never marks a preset as modified.
-        if (id == outputParameterID || id == presetParameterID)
+        // Output, the preset selector and (v1.10.0) the
+        // Portamento / Mono / Auto Split switches are
+        // outside presets, so changing them alone never
+        // marks a preset as modified. The switch entries
+        // can still appear here from a user preset file
+        // saved by an older version.
+        if (id == outputParameterID || id == presetParameterID
+            || id == portamentoParameterID || id == monoParameterID
+            || id == autoSplitParameterID)
             continue;
         auto* param = apvts.getParameter (id);
         if (param == nullptr)

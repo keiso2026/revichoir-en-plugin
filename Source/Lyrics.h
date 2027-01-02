@@ -41,7 +41,9 @@
 // hyphens for a word-final syllable whose coda is a stop /
 // affricate (p b t d k g ch j) or a consonant cluster, so
 // "sweet" written plain takes a vowel note plus a coda
-// fragment note. A single stretchable coda (ng, s, z, m,
+// fragment note. Since v1.10.0 it defaults ON and, with
+// Portamento / Mono, is independent of presets. A single
+// stretchable coda (ng, s, z, m,
 // l, r, ...) is not split ("amazing" stays 3 syllables,
 // "grace" stays 1); hyphenate by hand to split those.
 // Only the word-final syllable is considered: an internal
@@ -1187,6 +1189,23 @@ inline std::vector<int> lyricLineStartBars (const juce::String& text,
         if (ptr.getAndAdvance() == '\n')
             bars.push_back (startBar + ++line);
     return bars;
+}
+
+// Syllable (= note) count of each parsed line, for the
+// editor's right-edge display (v1.10.0): how many melody
+// notes that bar needs under the current Auto Split
+// setting. An empty (carry-over / intro) line counts 0;
+// the editor shows "-" for it, since its bar sings the
+// previous line's leftover, not a fixed number of its
+// own. After-lyrics notes are not part of any line.
+inline std::vector<int> lyricLineSyllableCounts (
+    const ParsedLyrics& parsed)
+{
+    std::vector<int> counts;
+    counts.reserve (parsed.lines.size());
+    for (const auto& line : parsed.lines)
+        counts.push_back ((int) line.syllables.size());
+    return counts;
 }
 
 // Mid-bar playback start (v1.4.0, user request): when

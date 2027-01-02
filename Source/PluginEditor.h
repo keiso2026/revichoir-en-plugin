@@ -65,9 +65,13 @@ private:
     juce::String displayedText;
 };
 
-// Lyrics editor with a bar-number gutter (v1.2.1). The gutter
-// lives INSIDE the editor's width: a wide left border
-// reserves it, so text editing,
+// Lyrics editor with a bar-number gutter (v1.2.1) on the
+// left and, since v1.10.0, a syllable-count gutter on the
+// right: how many melody notes each line (= bar) needs
+// under the current Auto Split setting, "-" for an empty
+// carry-over line. Both gutters live INSIDE the editor's
+// width: wide left/right borders reserve them, so text
+// editing,
 // selection, copy/paste and IME behave exactly as in a stock
 // TextEditor (the numbers are painted, never part of the
 // text). Each number is Start bar + line index, which with
@@ -82,9 +86,31 @@ class LyricsTextEditor final : public juce::TextEditor
 {
 public:
     static constexpr int gutterWidth = 48;
+    static constexpr int countWidth = 44;
     LyricsTextEditor()
     {
-        setBorder (juce::BorderSize<int> (1, gutterWidth, 1, 3));
+        setBorder (juce::BorderSize<int> (1, gutterWidth, 1, countWidth));
+    }
+    // Per-line syllable counts from the editor (parsed
+    // under the current Auto Split setting). Lines past
+    // the parsed list (the terminator line after a final
+    // newline) show "-".
+    void setSyllableCounts (std::vector<int> counts)
+    {
+        if (counts != syllableCounts)
+        {
+            syllableCounts = std::move (counts);
+            repaint (getWidth() - countWidth, 0, countWidth, getHeight());
+        }
+    }
+    const std::vector<int>& getSyllableCounts() const
+    {
+        return syllableCounts;
+    }
+    void repaintGutters()
+    {
+        repaint (0, 0, gutterWidth, getHeight());
+        repaint (getWidth() - countWidth, 0, countWidth, getHeight());
     }
     void setStartBar (int bar)
     {
@@ -100,7 +126,7 @@ public:
         if (line != currentLine)
         {
             currentLine = line;
-            repaint (0, 0, gutterWidth, getHeight());
+            repaintGutters();
         }
     }
     int getCurrentLine() const { return currentLine; }
@@ -135,7 +161,7 @@ public:
             if (newY == pos.y)
                 return false;
             viewport->setViewPosition (pos.x, newY);
-            repaint (0, 0, gutterWidth, getHeight());
+            repaintGutters();
             return true;
         }
         return false;
@@ -184,6 +210,8 @@ public:
                 lineStarts.push_back (i + 1);
         g.setColour (juce::Colour (0xff39434f));
         g.fillRect (gutterWidth - 1, 1, 1, getHeight() - 2);
+        const int countX = getWidth() - countWidth;
+        g.fillRect (countX, 1, 1, getHeight() - 2);
         for (size_t line = 0; line < bars.size() && line < lineStarts.size(); ++line)
         {
             const auto caret = getCaretRectangleForCharIndex (lineStarts[line]);
@@ -209,6 +237,27 @@ public:
                         juce::Rectangle<int> (2, caret.getY(),
                                               gutterWidth - 10, caret.getHeight()),
                         juce::Justification::centredRight, false);
+            // Right-edge syllable count (v1.10.0): notes
+            // needed in this bar; "-" when the line has
+            // none of its own (empty carry-over line, or
+            // the terminator line after a final newline).
+            const int count = line < syllableCounts.size()
+                                  ? syllableCounts[line] : 0;
+            if (isCurrent)
+            {
+                g.setColour (juce::Colour (0x338fc3e8));
+                g.fillRect (countX + 1, caret.getY(), countWidth - 2,
+                            caret.getHeight());
+            }
+            g.setColour (isCurrent ? juce::Colour (0xff8fc3e8)
+                         : count > 0 ? juce::Colour (0xff8fa5ba)
+                                     : juce::Colour (0xff55636f));
+            g.drawText (count > 0 ? juce::String (count)
+                                  : juce::String ("-"),
+                        juce::Rectangle<int> (countX + 4, caret.getY(),
+                                              countWidth - 12,
+                                              caret.getHeight()),
+                        juce::Justification::centredRight, false);
         }
     }
 private:
@@ -224,6 +273,7 @@ private:
     }
     int startBar = 1;
     int currentLine = -1;
+    std::vector<int> syllableCounts;
     juce::int64 lastEditMs = 0;
     bool imeComposing = false;
 };
@@ -297,6 +347,15 @@ public:
         return lyricsFileLabel.getText();
     }
     int getLyricsCurrentLine() const { return lyricsEditor.getCurrentLine(); }
+    // Right-edge syllable counts (v1.10.0): re-parses only
+    // when the text or the Auto Split setting changed, so
+    // toggling Auto Split updates the numbers at once.
+    // Public so tests can drive the exact display path.
+    void refreshSyllableCounts();
+    std::vector<int> getDisplayedSyllableCounts() const
+    {
+        return lyricsEditor.getSyllableCounts();
+    }
     int getLyricsViewPositionY() { return lyricsEditor.getViewPositionYForTest(); }
     juce::Rectangle<int> getLyricsBounds() const { return lyricsEditor.getBounds(); }
     using PresetMenuPresenter = std::function<void (juce::PopupMenu, std::function<void (int)>)>;
@@ -341,6 +400,9 @@ private:
     // the line a manual scroll holds follow off for.
     juce::String followParsedText;
     keisoplug::ParsedLyrics followParsed;
+    juce::String countParsedText;
+    bool countAutoSplit = false;
+    bool countValid = false;
     int followObservedViewY = -1;
     int followManualHoldLine = -2;
     juce::Label startBarLabel;
@@ -371,7 +433,8 @@ private:
     std::array<juce::TextButton, 3> engineButtons;
     juce::Label engineCaption;
     // Portamento toggle (v1.8.0), right end of the engine
-    // row. Off = the pre-v1.8.0 voice crossfade.
+    // row. Since v1.10.0 the three switches default ON
+    // and are independent of presets.
     juce::TextButton portamentoButton { "Portamento" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>
         portamentoAttachment;
@@ -379,8 +442,7 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>
         monoAttachment;
     // Auto Split toggle (v1.9.0), in the Start bar / After
-    // lyrics row under the lyrics field. Off = assignment
-    // exactly as before.
+    // lyrics row under the lyrics field.
     juce::TextButton autoSplitButton { "Auto Split" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>
         autoSplitAttachment;

@@ -92,7 +92,7 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     addAndMakeVisible (panicButton);
 
     // --- Lyrics (main control; lines carry over bar lines) ---
-    lyricsCaption.setText ("Lyrics (1 line = 1 bar; empty line = carry over)",
+    lyricsCaption.setText ("Lyrics (1 line = 1 bar; right = notes)",
                            juce::dontSendNotification);
     lyricsCaption.setFont (juce::FontOptions (13.0f));
     lyricsCaption.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
@@ -121,6 +121,7 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
             juce::Time::getMillisecondCounter());
         audioProcessor.setLyricsText (lyricsEditor.getText());
         syncedLyricsText = lyricsEditor.getText();
+        refreshSyllableCounts();
         refreshLyricDisplay();
     };
     lyricsEditor.onFocusLost = [this] { flushLyricsToProcessor(); };
@@ -187,7 +188,7 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
     unknownLabel.setColour (juce::Label::textColourId,
                             juce::Colour (0xffe08a8a));
     addAndMakeVisible (unknownLabel);
-    hintLabel.setText ("1 line = 1 bar; empty line carries over. Split: gra-ce.",
+    hintLabel.setText ("Right number = notes in that bar. Split: gra-ce.",
                        juce::dontSendNotification);
     hintLabel.setFont (juce::FontOptions (11.5f));
     hintLabel.setColour (juce::Label::textColourId, juce::Colours::grey);
@@ -313,6 +314,7 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
         std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
             apvts, ReviChoirENAudioProcessor::autoSplitParameterID,
             autoSplitButton);
+    refreshSyllableCounts();
     refreshLyricDisplay();
 
     // --- Knobs, category order (SPEC section 6) ---
@@ -424,6 +426,23 @@ ReviChoirENAudioProcessorEditor::getAfterLyricsModeFromUi() const
 {
     return keisoplug::afterLyricsModeFromInt (
         afterLyricsBox.getSelectedId() - 1);
+}
+
+void ReviChoirENAudioProcessorEditor::refreshSyllableCounts()
+{
+    const auto text = lyricsEditor.getText();
+    const bool autoSplit = audioProcessor.getValueTreeState()
+        .getRawParameterValue (
+            ReviChoirENAudioProcessor::autoSplitParameterID)->load()
+        > 0.5f;
+    if (countValid && text == countParsedText
+        && autoSplit == countAutoSplit)
+        return;
+    countValid = true;
+    countParsedText = text;
+    countAutoSplit = autoSplit;
+    lyricsEditor.setSyllableCounts (keisoplug::lyricLineSyllableCounts (
+        keisoplug::parseLyrics (text, autoSplit)));
 }
 
 void ReviChoirENAudioProcessorEditor::updateLyricFollow()
@@ -657,8 +676,8 @@ void ReviChoirENAudioProcessorEditor::timerCallback()
     // Gutter: follow Start bar restores and keep the numbers
     // glued to the text while scrolling.
     lyricsEditor.setStartBar (audioProcessor.getLyricsStartBar());
-    lyricsEditor.repaint (0, 0, LyricsTextEditor::gutterWidth,
-                          lyricsEditor.getHeight());
+    refreshSyllableCounts();
+    lyricsEditor.repaintGutters();
     // Program change / user preset load on the processor side:
     // sync the displayed preset name.
     const int version = audioProcessor.getPresetDisplayVersion();

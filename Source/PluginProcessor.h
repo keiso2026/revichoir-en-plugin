@@ -7,10 +7,12 @@
 #include <memory>
 
 // ReviChoir EN processor. Instrument (VSTi): no ON checkbox / bypass,
-// no Mix (standing instrument rule). Output is excluded from
+// no Mix (standing instrument rule). Output and, since v1.10.0,
+// the Portamento / Mono / Auto Split switches are excluded from
 // factory presets, user presets and A/B snapshots: snapshot
 // capture/apply only touches the explicit ID list in the .cpp, so
-// an "output" entry in an older snapshot file would be ignored.
+// entries for them in an older snapshot file are ignored. The
+// switches default ON on a fresh instance.
 // Program change: the audio thread only records the number, the
 // message thread applies it (AsyncUpdater).
 class ReviChoirENAudioProcessor final : public juce::AudioProcessor,
