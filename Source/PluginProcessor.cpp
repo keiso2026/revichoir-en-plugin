@@ -948,7 +948,14 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
         ? keisoplug::lyricNoteBarIndex (notePpq,
                                         transportBeatsPerBar)
         : -9999;
-    const bool gapOver300 = heldLyricCount == 0 && lastNoteOffSample >= 0
+    // A same-pitch retrigger (the usual coda-fragment
+    // note) removed its own held entry above; the note
+    // was sounding until this instant, so it is not a
+    // gap. Without this, cluster fragments (nd/d/tch)
+    // were skipped whenever the last all-notes-off was
+    // over 300 ms ago (found v1.11.0).
+    const bool gapOver300 = heldLyricCount == 0
+        && retriggeredSoundingNote < 0 && lastNoteOffSample >= 0
         && now - lastNoteOffSample
                > (std::int64_t) (0.300 * currentSampleRate);
 
@@ -1323,7 +1330,12 @@ void ReviChoirENAudioProcessor::handleLyricNoteOn (int note, float velocity)
     sung.codaCount = syl.codaCount;
     sung.glide = syl.glide;
     sung.shortVowel = syl.shortVowel;
-    velocity *= syl.gain; // CMUdict stress (v1.7.0)
+    // Stress gain / reduction (v1.11.0) go to the DSP as
+    // a direct amplitude scale; velocity itself is left
+    // alone so portamento slide time still follows the
+    // note velocity exactly.
+    sung.gain = syl.gain;
+    sung.reduction = syl.reduction;
     dsp.noteOnSyllable (note, velocity, sung);
     lyricLineIndex.store (lineIndex);
     lyricSyllableIndex.store (syllableIndex + 1);

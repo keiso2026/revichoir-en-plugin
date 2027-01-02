@@ -223,6 +223,9 @@ public:
         pendingChordCount = 0;
         codaCompressScale = 1.0f;
         codaAgeSamples = 0;
+        shortVowelActive = false;
+        currentSyllableGain = 1.0f;
+        currentReduction = 0.0f;
         sampleCount = 0;
         lastSyllableArticulationSample = -1;
         seqCount = 0;
@@ -390,6 +393,9 @@ public:
         pendingArticulation = {};
         pendingChordCount = 0;
         codaCompressScale = 1.0f;
+        shortVowelActive = false;
+        currentSyllableGain = 1.0f;
+        currentReduction = 0.0f;
         seqCount = 0;
         seqIndex = 0;
         gains = {};
@@ -409,6 +415,14 @@ public:
 
         const bool freshStart = heldCount == 0 || stage == Stage::Release
                                 || stage == Stage::Idle;
+        if (freshStart || onsetQueueCount > 0 || breathPending)
+        {
+            // Selector-path syllable: no stress gain /
+            // reduction / fragment handling (v1.11.0).
+            currentSyllableGain = 1.0f;
+            currentReduction = 0.0f;
+            shortVowelActive = false;
+        }
         if (freshStart)
         {
             // First note after silence (or after a finished coda):
@@ -501,6 +515,12 @@ public:
         // quickly instead of sustaining, so the fragment
         // sounds like the word-final consonant itself.
         bool shortVowel = false;
+        // Stress gain / vowel reduction (v1.11.0): direct
+        // amplitude scale and schwa blend for unstressed
+        // syllables, so weak syllables do not sing as
+        // full morae. Kana / after-lyrics keep 1 / 0.
+        float gain = 1.0f;
+        float reduction = 0.0f;
     };
     // Portamento capture (v1.8.0): pitch to slide from,
     // captured while the previous note is still held.
@@ -847,7 +867,9 @@ public:
             // after the vowel has established itself, since the
             // note length is not known in advance.
             diphthongGlideStarted = true;
-            formantTau = 0.070f;
+            // Slow continuous approach (v1.11.0): a fast
+            // late jump read as two separate vowels.
+            formantTau = 0.090f;
             updateVowelTarget();
         }
 
@@ -859,11 +881,15 @@ public:
             ++vowelAgeSamples;
             if (glidePending == Cons::Y || glidePending == Cons::W)
             {
-                if (vowelAgeSamples > (int) (0.18 * sampleRate))
+                // Start the y/w glide early and move
+                // slowly (v1.11.0): waiting 180 ms then
+                // jumping with tau 30 ms split aI/aU into
+                // two vowels ("a-i", "a-u").
+                if (vowelAgeSamples > (int) (0.07 * sampleRate))
                 {
                     glideCons = glidePending;
                     glidePending = Cons::None;
-                    formantTau = 0.030f;
+                    formantTau = 0.055f;
                     updateVowelTarget();
                 }
             }
@@ -872,14 +898,17 @@ public:
                     || (heldCount > 0
                         && syllableAgeSamples > (int) (0.85 * sampleRate))))
                 triggerPendingCoda();
-            // Hyphen-split coda fragment (v1.6.0): after a
-            // short schwa the voice decays to a low level,
-            // so a long note does not sustain "suh"; the
-            // consonant onset has already sounded.
+            // Coda fragment (v1.6.0; tightened v1.11.0):
+            // the schwa under the fragment consonants
+            // decays after ~35 ms to near silence, so the
+            // fragment ends on the consonant ("t", "d")
+            // instead of a vowel ("tu", "du" - the user's
+            // "soundo" report). The consonant onset has
+            // already sounded by then.
             if (shortVowelActive
-                && vowelAgeSamples > (int) (0.10 * sampleRate))
+                && vowelAgeSamples > (int) (0.035 * sampleRate))
             {
-                gainTargets.voice = 0.08f;
+                gainTargets.voice = 0.02f;
                 gainTargets.nasal = 0.0f;
                 gainTargets.noiseForm = 0.0f;
             }
@@ -1448,6 +1477,10 @@ private:
         float env = 0.0f;
         float envTarget = 0.0f;
         float velGain = 1.0f;
+        // Velocity gain before stress scaling (v1.11.0):
+        // portamento inherits this, so stress gain does
+        // not compound syllable after syllable in legato.
+        float baseVelGain = 1.0f;
         float velBright = 0.0f;
         float vibRamp = 0.0f;
         std::uint64_t age = 0;
@@ -1510,7 +1543,7 @@ private:
         info.valid = true;
         info.fromNote = v->noteFloat;
         info.timeMs = lastPortamentoTimeMs;
-        info.velGain = v->velGain;
+        info.velGain = v->baseVelGain;
         info.velBright = v->velBright;
         return info;
     }
@@ -1627,7 +1660,8 @@ private:
         v.subCount = juce::jlimit (1, maxSubVoices, params.voices);
         v.noteFloat = v.targetNote = (float) note;
         v.env = keepEnv;
-        v.velGain = velocityGainFor (velocity);
+        v.baseVelGain = velocityGainFor (velocity);
+        v.velGain = v.baseVelGain * currentSyllableGain;
         v.envTarget = v.velGain;
         v.velBright = juce::jlimit (0.0f, 1.0f, velocity)
                       * juce::jlimit (0.0f, 1.0f, params.velSensPct * 0.01f);
@@ -1849,7 +1883,7 @@ private:
             diphthongGlideStarted = false;
             float endF[3];
             diphthongTimerSamples = diphthongEnd (currentVowel, endF)
-                ? (int) (0.15 * sampleRate) : 0;
+                ? (int) (0.08 * sampleRate) : 0;
             formantTau = 0.020f; // ~60 ms morph
             updateVowelTarget();
             if (stage == Stage::Vowel)
@@ -1866,7 +1900,11 @@ private:
     {
         const auto vf = vowelFormants (currentVowel);
         setFormantTarget (vf);
-        const float amount = juce::jlimit (0.0f, 1.0f, params.diphthongPct * 0.01f);
+        // Cap the endpoint approach (v1.11.0): reaching
+        // the full i/u endpoint made the second half a
+        // separate vowel; English glides only part-way
+        // on a sung note.
+        const float amount = 0.85f * juce::jlimit (0.0f, 1.0f, params.diphthongPct * 0.01f);
         float endF[3];
         if (diphthongGlideStarted && diphthongEnd (currentVowel, endF))
             for (int i = 0; i < 3; ++i)
@@ -1879,6 +1917,20 @@ private:
             const float* e = glideCons == Cons::Y ? endY : endW;
             for (int i = 0; i < 3; ++i)
                 formantTarget[i] += (e[i] - formantTarget[i]) * amount;
+        }
+        if (currentReduction > 0.0f)
+        {
+            // Unstressed vowel reduction (v1.11.0): pull
+            // the formants part-way to schwa so weak
+            // syllables lose their full vowel quality.
+            const auto schwa = vowelFormants (11);
+            const float r = juce::jlimit (0.0f, 1.0f,
+                                          currentReduction) * 0.7f;
+            for (int i = 0; i < 5; ++i)
+            {
+                formantTarget[i] += (schwa.f[i] - formantTarget[i]) * r;
+                formantGainTarget[i] += (schwa.g[i] - formantGainTarget[i]) * r;
+            }
         }
         if (codaActive)
         {
@@ -1940,7 +1992,12 @@ private:
         for (int i = 0; i < seqCount; ++i)
             total += segmentDuration (seqCons[(size_t) i], false);
         seqScale = 1.0f;
-        computeSeqDurations (false, 0.180f);
+        // Coda fragments (v1.11.0) articulate faster:
+        // a full-length cluster onset plus schwa read
+        // as its own syllable ("n-du").
+        computeSeqDurations (false, shortVowelActive ? 0.120f : 0.180f);
+        if (shortVowelActive && seqCount == 1)
+            seqDur[0] *= 0.75f;
         const float timeScale = juce::jlimit (0.5f, 2.0f,
                                               params.consonantTimePct * 0.01f);
         float fitted = 0.0f;
@@ -2114,6 +2171,16 @@ private:
         pendingCodaCount = syl.codaCount;
         glidePending = syl.glide;
         shortVowelActive = syl.shortVowel;
+        // Stress gain (v1.11.0). A coda fragment also
+        // scales down overall, and - unlike a normal
+        // legato syllable - its note velocity DOES set
+        // its volume even under portamento: inheriting
+        // the previous note's full volume left a loud
+        // "du" however low the fragment velocity was
+        // (user report 2027-01-02).
+        currentSyllableGain = syl.gain
+            * (syl.shortVowel ? 0.75f : 1.0f);
+        currentReduction = syl.shortVowel ? 0.0f : syl.reduction;
         syllableAgeSamples = 0;
         vowelAgeSamples = 0;
         articulateOnset();
@@ -2131,9 +2198,29 @@ private:
                 v->noteFloat = porta.fromNote;
                 v->targetNote = (float) note;
                 v->portaCoeff = porta.coeff;
-                v->velGain = porta.velGain;
-                v->envTarget = porta.velGain;
-                v->velBright = porta.velBright;
+                if (syl.shortVowel)
+                {
+                    // Fragment: velocity sets the volume
+                    // (see above); startVoice already
+                    // applied velocity x fragment gain.
+                    // The inherited base is kept for the
+                    // NEXT syllable, so a quiet fragment
+                    // does not drag the following word
+                    // down with it.
+                    v->baseVelGain = porta.velGain;
+                    v->velBright = porta.velBright;
+                }
+                else
+                {
+                    // Stress gain applies on top of the
+                    // inherited base volume, so a weak
+                    // syllable stays weak in legato too
+                    // without compounding.
+                    v->baseVelGain = porta.velGain;
+                    v->velGain = porta.velGain * syl.gain;
+                    v->envTarget = v->velGain;
+                    v->velBright = porta.velBright;
+                }
             }
             lastPortamentoTimeMs = porta.timeMs;
         }
@@ -2250,7 +2337,11 @@ private:
         stageSamplesLeft = stageTotalSamples;
         gainTargets = {};
         gainTargets.gate = 1.0f;
-        const float cg = seqIsCoda ? codaGain() : consonantGain();
+        // Weak syllables get quieter consonants too
+        // (v1.11.0), but not as much as the vowel, so
+        // the consonant cue survives.
+        const float cg = (seqIsCoda ? codaGain() : consonantGain())
+            * (0.5f + 0.5f * currentSyllableGain);
         const auto vf = vowelFormants (currentVowel);
         float locus1, locus2;
         locusFormants (currentCons, currentVowel, locus1, locus2);
@@ -2347,11 +2438,13 @@ private:
                         gainTargets.hp = 0.42f * cg; gainTargets.mid = 0.28f * cg;
                         voicedFric (0.48f); break;
                     case Cons::TH:
-                        gainTargets.hp = 1.00f * cg; gainTargets.mid = 0.30f * cg;
-                        gainTargets.sh = 0.08f * cg; break;
+                        // Flatter, less s-like (v1.11.0):
+                        // the high band alone read as s/z.
+                        gainTargets.hp = 0.65f * cg; gainTargets.mid = 0.45f * cg;
+                        gainTargets.sh = 0.05f * cg; break;
                     case Cons::DH:
-                        gainTargets.hp = 0.55f * cg; gainTargets.mid = 0.20f * cg;
-                        voicedFric (0.55f); break;
+                        gainTargets.hp = 0.35f * cg; gainTargets.mid = 0.30f * cg;
+                        voicedFric (0.45f); break;
                     case Cons::H:
                         gainTargets.noiseForm = 0.95f * cg;
                         setFormantTarget (vf);
@@ -2435,11 +2528,17 @@ private:
                 currentVowel = selectedVowel.load();
                 const float breathNorm = juce::jlimit (0.0f, 1.0f, smBreathPct * 0.01f);
                 gainTargets.voice = 1.0f - 0.40f * breathNorm * breathNorm;
-                gainTargets.noiseForm = breathNoiseLevel();
+                if (shortVowelActive)
+                    // Fragment schwa starts low (v1.11.0),
+                    // it is only there to carry the
+                    // consonant release.
+                    gainTargets.voice *= 0.30f;
+                gainTargets.noiseForm = breathNoiseLevel()
+                    * currentSyllableGain;
                 diphthongGlideStarted = false;
                 float endF[3];
                 diphthongTimerSamples = diphthongEnd (currentVowel, endF)
-                    ? (int) (0.15 * sampleRate) : 0;
+                    ? (int) (0.08 * sampleRate) : 0;
                 updateVowelTarget();
                 formantTau = 0.018f;
                 // Aspiration after a voiceless stop / affricate
@@ -2468,6 +2567,16 @@ private:
             case Stage::Release:
             case Stage::Idle:
                 break;
+        }
+        if (shortVowelActive && ! seqIsCoda
+            && newStage != Stage::Vowel)
+        {
+            // Fragment onset (v1.11.0): keep the noise /
+            // burst cue, cut the voiced murmur that made
+            // "nd" sound like "n-du" before the schwa
+            // even started.
+            gainTargets.voice *= 0.45f;
+            gainTargets.nasal *= 0.45f;
         }
     }
 
@@ -2515,6 +2624,8 @@ private:
     float codaCompressScale = 1.0f; // <1 when next syllable waits
     int codaAgeSamples = 0;
     bool shortVowelActive = false; // hyphen-split coda fragment
+    float currentSyllableGain = 1.0f; // stress gain (v1.11.0)
+    float currentReduction = 0.0f;    // schwa blend (v1.11.0)
     bool breathPending = false;
     Cons glideCons = Cons::None;
     std::array<Cons, 3> lastOnsetCons {};

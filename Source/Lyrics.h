@@ -75,10 +75,21 @@ struct LyricSyllable
     // fragment reads as the word-final consonant timed
     // by its own note ("gra-ce" -> /greI/ + /s/).
     bool shortVowel = false;
-    // Stress gain from CMUdict (v1.7.0): primary 1.0,
-    // secondary 0.79 (-2 dB), unstressed 0.63 (-4 dB).
-    // Hand-made entries keep 1.0.
+    // Stress gain from CMUdict (v1.7.0; widened in
+    // v1.11.0 so unstressed syllables stop sounding like
+    // full morae): primary 1.0, secondary 0.71 (-3 dB),
+    // unstressed 0.53 (-5.5 dB; raised 1.5 dB after a
+    // listening comparison found -7 dB buried weak
+    // syllables under accompaniment). Applied as a direct
+    // amplitude scale in the DSP (not via velocity, so
+    // portamento slide time is unaffected). Hand-made
+    // entries carry their own gains (weak "the"/"a"
+    // etc.); kana / after-lyrics keep 1.0.
     float gain = 1.0f;
+    // Vowel reduction toward schwa (v1.11.0): 0 = full
+    // vowel, 1 = schwa formants. Unstressed CMUdict
+    // syllables get 0.55, secondary stress 0.15.
+    float reduction = 0.0f;
 };
 
 struct LyricLine
@@ -286,7 +297,8 @@ inline juce::String cleanToken (juce::String token)
 // English onset clusters allow (onset maximization), the
 // rest close the previous syllable. Onset/coda are capped
 // at 3 consonants. Stress becomes a per-syllable gain
-// (primary 1.0, secondary -2 dB, unstressed -4 dB).
+// (primary 1.0, secondary -3 dB, unstressed -5.5 dB) plus
+// vowel reduction toward schwa when unstressed.
 // -----------------------------------------------------------------
 inline const std::unordered_map<std::string, std::string>& cmudictMap()
 {
@@ -452,7 +464,9 @@ inline std::vector<LyricSyllable> cmudictSyllables (const juce::String& word)
         }
         const int code = ph[(size_t) vIdx].code;
         const int stress = ph[(size_t) vIdx].stress;
-        s.gain = stress == 1 ? 1.0f : stress == 2 ? 0.79f : 0.63f;
+        s.gain = stress == 1 ? 1.0f : stress == 2 ? 0.71f : 0.53f;
+        s.reduction = stress == 1 ? 0.0f
+                    : stress == 2 ? 0.15f : 0.55f;
         bool erCoda = false;
         switch (code)
         {
@@ -507,6 +521,29 @@ inline std::vector<LyricSyllable> wordSyllables (const juce::String& word)
             s.glide = d.glide;
             out.push_back (s);
         }
+        // Hand-made entries carry stress too (v1.11.0):
+        // before this they all sang at gain 1.0, so the
+        // weak forms "the"/"a" were as loud as "grace".
+        if (word == "amazing" && out.size() == 3)
+        {
+            out[0].gain = 0.53f;                    // a-
+            out[2].gain = 0.53f;                    // -zing
+            out[2].reduction = 0.55f;
+        }
+        else if (word == "the" || word == "a")
+            out[0].gain = 0.47f;                    // weak forms (-6.5 dB)
+        else if (word == "was")
+        {
+            out[0].gain = 0.73f;
+            out[0].reduction = 0.40f;
+        }
+        else if (word == "but" || word == "am")
+        {
+            out[0].gain = 0.78f;
+            out[0].reduction = 0.30f;
+        }
+        else if (word == "that")
+            out[0].gain = 0.80f;
         return out;
     }
     return cmudictSyllables (word);
@@ -640,6 +677,7 @@ inline void appendSplitSyllables (LyricLine& line,
                 s.word = display;
                 s.wordIndex = wordIndex;
                 s.gain = d.gain;
+                s.reduction = d.reduction;
                 line.syllables.push_back (s);
             }
             else
