@@ -378,6 +378,12 @@ private:
     juce::TextButton monoButton { "Mono" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>
         monoAttachment;
+    // Auto Split toggle (v1.9.0), in the Start bar / After
+    // lyrics row under the lyrics field. Off = assignment
+    // exactly as before.
+    juce::TextButton autoSplitButton { "Auto Split" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>
+        autoSplitAttachment;
 
     struct SliderWithLabel { juce::Slider slider; juce::Label label; };
     // VOICE frame.

@@ -212,6 +212,8 @@ public:
     // Appended in v1.8.0 (existing IDs / order unchanged).
     static constexpr const char* portamentoParameterID = "portamento";
     static constexpr const char* monoParameterID = "mono";
+    // Appended in v1.9.0 (existing IDs / order unchanged).
+    static constexpr const char* autoSplitParameterID = "autoSplit";
 
 private:
     void handleAsyncUpdate() override { applyPendingProgramChange(); }
@@ -254,6 +256,13 @@ private:
     juce::String lyricsText;
     juce::String lyricsFilePath; // guarded by lyricsLock
     std::shared_ptr<const keisoplug::ParsedLyrics> parsedLyrics;
+    // Same text parsed with Auto Split on (v1.9.0). Both
+    // parses are kept so toggling the parameter never needs
+    // a re-parse on the audio thread; the snapshot picks by
+    // the parameter's current value. Toggling mid-song
+    // keeps the line/syllable position indices, so it is
+    // meant to be set before playing (like editing lyrics).
+    std::shared_ptr<const keisoplug::ParsedLyrics> parsedLyricsAutoSplit;
     std::atomic<int> lyricsStartBar { 1 }; // DAW bar 1 = line 1
     std::atomic<int> afterLyricsMode {
         (int) keisoplug::defaultAfterLyricsMode };
@@ -335,7 +344,7 @@ private:
     // per block and per MIDI event, and CC handling per CC event;
     // APVTS string lookups there are wasted audio-thread work.
     // Order matches snapIDs in the .cpp, then Output.
-    std::array<std::atomic<float>*, 20> rawParams {};
+    std::array<std::atomic<float>*, 21> rawParams {};
     // CC number -> parameter (nullptr = unassigned). Filled in
     // the constructor; see the CC table in SPEC 3.1 / README.
     std::array<juce::RangedAudioParameter*, 128> ccParams {};

@@ -36,7 +36,18 @@
 // coda can be timed by its own note, Japanese-style. The
 // split cuts the dictionary pronunciation at the vowel
 // boundary: onset+vowel first, coda consonants last (with
-// a short schwa so the fragment is audible). If the joined
+// a short schwa so the fragment is audible). Auto Split
+// (v1.9.0, toggle, default off) does the same cut without
+// hyphens for a word-final syllable whose coda is a stop /
+// affricate (p b t d k g ch j) or a consonant cluster, so
+// "sweet" written plain takes a vowel note plus a coda
+// fragment note. A single stretchable coda (ng, s, z, m,
+// l, r, ...) is not split ("amazing" stays 3 syllables,
+// "grace" stays 1); hyphenate by hand to split those.
+// Only the word-final syllable is considered: an internal
+// coda is already timed by the next syllable's note, and
+// giving it a note of its own would break the word's
+// rhythm. If the joined
 // form is not in the dictionary ("grace-how"), the chunks
 // keep the old behaviour and are looked up as separate
 // words. A plain word is looked up whole and may carry
@@ -663,6 +674,118 @@ inline void appendSplitSyllables (LyricLine& line,
     }
 }
 
+
+// -----------------------------------------------------------------
+// Auto Split (v1.9.0): see the file header. The display
+// spelling of the two fragments is a heuristic cut of the
+// written word (display only; pronunciation always comes
+// from the dictionary): drop a silent final "e", then move
+// as many trailing consonant letters (digraphs ch/sh/ng/th
+// count as one) as the coda has consonants to the fragment,
+// keeping the silent "e" with the fragment when there was
+// one ("sweet" -> swee/t, "sound" -> sou/nd, "like" ->
+// li/ke, "wretch" -> wre/tch). When the spelling does not
+// cooperate the whole word is shown for both fragments.
+// -----------------------------------------------------------------
+inline bool autoSplitCoda (const LyricSyllable& s)
+{
+    if (s.codaCount >= 2)
+        return true; // consonant cluster
+    if (s.codaCount != 1)
+        return false;
+    switch (s.coda[0])
+    {
+        case Cons::P: case Cons::B: case Cons::T: case Cons::D:
+        case Cons::K: case Cons::G: case Cons::CH: case Cons::J:
+            return true; // stop / affricate: cannot stretch
+        default:
+            return false; // stretchable single coda
+    }
+}
+
+inline void appendAutoSplitWord (LyricLine& line,
+                                 const std::vector<LyricSyllable>& base,
+                                 const juce::String& word, int wordIndex)
+{
+    if (base.empty() || ! autoSplitCoda (base.back()))
+    {
+        appendWordSyllables (line, base, word, wordIndex);
+        return;
+    }
+    // Display cut (heuristic, see above).
+    juce::String head = word, tail;
+    {
+        auto w = word;
+        juce::String silentE;
+        if (w.length() > 2 && w.endsWithChar ('e')
+            && ! juce::String ("aeiou").containsChar (w[w.length() - 2]))
+        {
+            silentE = "e";
+            w = w.dropLastCharacters (1);
+        }
+        int need = base.back().codaCount;
+        int cut = w.length();
+        while (need > 0 && cut > 0)
+        {
+            if (cut >= 3)
+            {
+                const auto trio = w.substring (cut - 3, cut);
+                if (trio == "tch" || trio == "dge")
+                {
+                    cut -= 3;
+                    --need;
+                    continue;
+                }
+            }
+            if (cut >= 2)
+            {
+                const auto pair = w.substring (cut - 2, cut);
+                if (pair == "ch" || pair == "sh" || pair == "ng"
+                    || pair == "th" || pair == "ck")
+                {
+                    cut -= 2;
+                    --need;
+                    continue;
+                }
+            }
+            if (juce::String ("aeiouy").containsChar (w[cut - 1]))
+                break;
+            --cut;
+            --need;
+        }
+        if (need == 0 && cut > 0 && cut < w.length())
+        {
+            head = w.substring (0, cut);
+            tail = w.substring (cut) + silentE;
+        }
+    }
+    for (size_t i = 0; i + 1 < base.size(); ++i)
+    {
+        auto s = base[i];
+        s.word = word;
+        s.wordIndex = wordIndex;
+        line.syllables.push_back (s);
+    }
+    // Vowel part: onset + vowel (+ glide); coda moves out.
+    auto vowelPart = base.back();
+    vowelPart.codaCount = 0;
+    vowelPart.word = head;
+    vowelPart.wordIndex = wordIndex;
+    line.syllables.push_back (vowelPart);
+    // Coda fragment: same handling as the hyphen split's
+    // last piece (coda consonants over a short schwa).
+    LyricSyllable frag;
+    frag.onsetCount = base.back().codaCount;
+    for (int j = 0; j < frag.onsetCount; ++j)
+        frag.onset[(size_t) j] = base.back().coda[j];
+    frag.vowel = lyricvowel::SCHWA;
+    frag.shortVowel = true;
+    frag.gain = base.back().gain;
+    frag.word = tail.isNotEmpty() ? tail : word;
+    frag.wordIndex = wordIndex; // gap skip stays word-unit
+    line.syllables.push_back (frag);
+}
+
 // -----------------------------------------------------------------
 // Kana input (v1.2.0): hiragana / katakana, one mora = one
 // syllable, mixed freely with English words. Pronunciation is
@@ -913,7 +1036,13 @@ inline void appendKanaRun (LyricLine& line, const juce::String& run,
 }
 } // namespace lyricdetail
 
-inline ParsedLyrics parseLyrics (const juce::String& textIn)
+// autoSplit (v1.9.0): when true, plain dictionary words
+// whose final syllable ends in a stop/affricate or a
+// consonant cluster gain a coda fragment note (see
+// appendAutoSplitWord). Hyphenated words, kana and
+// unknown words are unaffected either way.
+inline ParsedLyrics parseLyrics (const juce::String& textIn,
+                                 bool autoSplit = false)
 {
     ParsedLyrics parsed;
     // "|" is retired (v1.4.0): read it as whitespace so
@@ -1014,7 +1143,12 @@ inline ParsedLyrics parseLyrics (const juce::String& textIn)
                 else if (const auto base = lyricdetail::wordSyllables (part);
                          ! base.empty())
                 {
-                    lyricdetail::appendWordSyllables (line, base, part, wordIndex);
+                    if (autoSplit)
+                        lyricdetail::appendAutoSplitWord (line, base, part,
+                                                          wordIndex);
+                    else
+                        lyricdetail::appendWordSyllables (line, base, part,
+                                                          wordIndex);
                 }
                 else if (part.containsOnly ("abcdefghijklmnopqrstuvwxyz0123456789"))
                 {

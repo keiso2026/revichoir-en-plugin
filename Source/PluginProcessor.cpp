@@ -14,7 +14,7 @@ ReviChoirENAudioProcessor::ReviChoirENAudioProcessor()
       apvts (*this, nullptr, "Parameters", createParameterLayout())
 {
     presetParameter = apvts.getRawParameterValue (presetParameterID);
-    const char* const rawIDs[20] = {
+    const char* const rawIDs[21] = {
         engineParameterID, formantParameterID, bandwidthParameterID,
         grainParameterID, brightnessParameterID, breathParameterID,
         consonantLevelParameterID, consonantTimeParameterID,
@@ -22,9 +22,9 @@ ReviChoirENAudioProcessor::ReviChoirENAudioProcessor()
         glideParameterID, voicesParameterID, detuneParameterID,
         widthParameterID, vibratoRateParameterID,
         vibratoDepthParameterID, velSensParameterID, outputParameterID,
-        portamentoParameterID, monoParameterID
+        portamentoParameterID, monoParameterID, autoSplitParameterID
     };
-    for (int i = 0; i < 20; ++i)
+    for (int i = 0; i < 21; ++i)
         rawParams[(size_t) i] = apvts.getRawParameterValue (rawIDs[i]);
     // MIDI CC assignments (SPEC 4.4/6). CC20-32 are
     // undefined in the MIDI spec (general purpose), so they do
@@ -50,6 +50,7 @@ ReviChoirENAudioProcessor::ReviChoirENAudioProcessor()
         { 32, diphthongParameterID },      // 0..100
         { 33, portamentoParameterID },     // off / on (v1.8.0)
         { 34, monoParameterID },           // off / on (v1.8.0)
+        { 35, autoSplitParameterID },      // off / on (v1.9.0)
         { 74, formantParameterID },        // -50..+50 %
     };
     for (const auto& e : ccTable)
@@ -57,6 +58,9 @@ ReviChoirENAudioProcessor::ReviChoirENAudioProcessor()
     lyricsText = keisoplug::defaultLyricsText();
     parsedLyrics = std::make_shared<const keisoplug::ParsedLyrics> (
         keisoplug::parseLyrics (lyricsText));
+    parsedLyricsAutoSplit =
+        std::make_shared<const keisoplug::ParsedLyrics> (
+            keisoplug::parseLyrics (lyricsText, true));
     currentLyricDisplay = "Lyrics ready";
 }
 ReviChoirENAudioProcessor::~ReviChoirENAudioProcessor() = default;
@@ -171,6 +175,15 @@ ReviChoirENAudioProcessor::createParameterLayout()
     layout.add (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { monoParameterID, 1 }, "Mono",
         false));
+    // Auto Split (v1.9.0), likewise appended. Default off
+    // = lyrics assign exactly as before, so existing songs
+    // keep their note assignment; on, a plain word ending
+    // in a stop/affricate or consonant cluster takes an
+    // extra coda-fragment note ("sweet" = swee + t) with
+    // no hyphens needed in the lyrics.
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { autoSplitParameterID, 1 }, "Auto Split",
+        false));
     return layout;
 }
 
@@ -207,7 +220,8 @@ const char* const snapIDs[] = {
     ReviChoirENAudioProcessor::vibratoDepthParameterID,
     ReviChoirENAudioProcessor::velSensParameterID,
     ReviChoirENAudioProcessor::portamentoParameterID,
-    ReviChoirENAudioProcessor::monoParameterID
+    ReviChoirENAudioProcessor::monoParameterID,
+    ReviChoirENAudioProcessor::autoSplitParameterID
 };
 } // namespace
 
@@ -315,35 +329,37 @@ struct FactoryPresetValues
 {
     float engine, formant, bandwidth, grain, brightness, breath,
           consLevel, consTime, codaLevel, diphthong, glide, voices,
-          detune, width, vibRate, vibDepth, velSens, portamento, mono;
+          detune, width, vibRate, vibDepth, velSens, portamento, mono,
+          autoSplit;
 };
-//        eng form  bw grain bright breath consL consT codaL diph glide voi det width vibR  vibD velS porta mono
+//        eng form  bw grain bright breath consL consT codaL diph glide voi det width vibR  vibD velS porta mono autoSplit
 const FactoryPresetValues factoryPresets[14] = {
-    { 0,   0, 100, 50, 50, 20,  0, 100,  0, 70, 60, 3, 12, 60, 5.5f, 25, 70, 0, 0 }, // 001 FOF Choir (default)
-    { 0,  10,  90, 55, 60, 15,  0, 100,  0, 80, 80, 1,  0, 20, 5.8f, 45, 80, 0, 0 }, // 002 Soprano Solo
-    { 0,  -5, 110, 40, 45, 35, -2, 110, -2, 60, 90, 4, 18, 90, 5.2f, 30, 60, 0, 0 }, // 003 Cathedral Choir
-    { 1,   0, 100, 50, 50, 15,  0, 100,  0, 70, 60, 3, 12, 60, 5.5f, 25, 70, 0, 0 }, // 004 VOSIM Choir
-    { 1,  -5,  80, 65, 55,  5, -6,  90, -6, 50, 40, 2,  6, 40, 5.5f, 10, 60, 0, 0 }, // 005 VOSIM Organ Voice
-    { 2,   0, 100, 50, 55, 20,  0, 100,  0, 70, 60, 3, 12, 60, 5.5f, 25, 70, 0, 0 }, // 006 PAF Choir
-    { 2,   8,  90, 60, 65, 12,  0, 100,  0, 80, 70, 1,  0, 20, 5.8f, 40, 80, 0, 0 }, // 007 PAF Solo
-    { 0,  35, 100, 55, 65, 25,  2, 100,  2, 80, 50, 3, 14, 60, 6.0f, 30, 70, 0, 0 }, // 008 Child Choir
-    { 0, -30, 110, 45, 35, 12, -2, 110, -2, 60, 80, 3, 10, 55, 5.0f, 20, 70, 0, 0 }, // 009 Deep Choir
-    { 0,   5, 120, 35, 40, 85, -4, 110, -4, 70, 70, 3, 12, 70, 5.5f, 15, 60, 0, 0 }, // 010 Whisper Choir
-    { 0,  12,  90, 80, 90, 18,  2,  95,  2, 80, 50, 3, 12, 65, 5.6f, 25, 75, 0, 0 }, // 011 Bright Choir
-    { 0, -12, 150, 30, 20, 15, -3, 110, -3, 60, 80, 4, 14, 70, 5.2f, 25, 65, 0, 0 }, // 012 Dark Choir
-    { 0,   0,  95, 55, 60, 15,  4, 120,  4, 80, 50, 3, 10, 55, 5.5f, 20, 75, 0, 0 }, // 013 Clear Diction
-    { 0,   0, 110, 40, 45, 25, -6,  90, -6, 60, 80, 3, 14, 70, 5.5f, 30, 65, 0, 0 }, // 014 Soft Diction
+    { 0,   0, 100, 50, 50, 20,  0, 100,  0, 70, 60, 3, 12, 60, 5.5f, 25, 70, 0, 0, 0 }, // 001 FOF Choir (default)
+    { 0,  10,  90, 55, 60, 15,  0, 100,  0, 80, 80, 1,  0, 20, 5.8f, 45, 80, 0, 0, 0 }, // 002 Soprano Solo
+    { 0,  -5, 110, 40, 45, 35, -2, 110, -2, 60, 90, 4, 18, 90, 5.2f, 30, 60, 0, 0, 0 }, // 003 Cathedral Choir
+    { 1,   0, 100, 50, 50, 15,  0, 100,  0, 70, 60, 3, 12, 60, 5.5f, 25, 70, 0, 0, 0 }, // 004 VOSIM Choir
+    { 1,  -5,  80, 65, 55,  5, -6,  90, -6, 50, 40, 2,  6, 40, 5.5f, 10, 60, 0, 0, 0 }, // 005 VOSIM Organ Voice
+    { 2,   0, 100, 50, 55, 20,  0, 100,  0, 70, 60, 3, 12, 60, 5.5f, 25, 70, 0, 0, 0 }, // 006 PAF Choir
+    { 2,   8,  90, 60, 65, 12,  0, 100,  0, 80, 70, 1,  0, 20, 5.8f, 40, 80, 0, 0, 0 }, // 007 PAF Solo
+    { 0,  35, 100, 55, 65, 25,  2, 100,  2, 80, 50, 3, 14, 60, 6.0f, 30, 70, 0, 0, 0 }, // 008 Child Choir
+    { 0, -30, 110, 45, 35, 12, -2, 110, -2, 60, 80, 3, 10, 55, 5.0f, 20, 70, 0, 0, 0 }, // 009 Deep Choir
+    { 0,   5, 120, 35, 40, 85, -4, 110, -4, 70, 70, 3, 12, 70, 5.5f, 15, 60, 0, 0, 0 }, // 010 Whisper Choir
+    { 0,  12,  90, 80, 90, 18,  2,  95,  2, 80, 50, 3, 12, 65, 5.6f, 25, 75, 0, 0, 0 }, // 011 Bright Choir
+    { 0, -12, 150, 30, 20, 15, -3, 110, -3, 60, 80, 4, 14, 70, 5.2f, 25, 65, 0, 0, 0 }, // 012 Dark Choir
+    { 0,   0,  95, 55, 60, 15,  4, 120,  4, 80, 50, 3, 10, 55, 5.5f, 20, 75, 0, 0, 0 }, // 013 Clear Diction
+    { 0,   0, 110, 40, 45, 25, -6,  90, -6, 60, 80, 3, 14, 70, 5.5f, 30, 65, 0, 0, 0 }, // 014 Soft Diction
 };
 } // namespace
 
 void ReviChoirENAudioProcessor::applyFactoryPreset (int index)
 {
     const auto& pr = factoryPresets[juce::jlimit (0, 13, index)];
-    const float values[19] = { pr.engine, pr.formant, pr.bandwidth,
+    const float values[20] = { pr.engine, pr.formant, pr.bandwidth,
         pr.grain, pr.brightness, pr.breath, pr.consLevel, pr.consTime,
         pr.codaLevel, pr.diphthong, pr.glide, pr.voices, pr.detune,
-        pr.width, pr.vibRate, pr.vibDepth, pr.velSens, pr.portamento, pr.mono };
-    for (int i = 0; i < 19; ++i)
+        pr.width, pr.vibRate, pr.vibDepth, pr.velSens, pr.portamento, pr.mono,
+        pr.autoSplit };
+    for (int i = 0; i < 20; ++i)
         setParameterValue (snapIDs[i], values[i]);
 }
 
@@ -353,11 +369,12 @@ ReviChoirENAudioProcessor::getFactoryPresetReference (int index) const
     keisoplug::ParameterSnapshot s;
     s.initialised = true;
     const auto& pr = factoryPresets[juce::jlimit (0, 13, index)];
-    const float values[19] = { pr.engine, pr.formant, pr.bandwidth,
+    const float values[20] = { pr.engine, pr.formant, pr.bandwidth,
         pr.grain, pr.brightness, pr.breath, pr.consLevel, pr.consTime,
         pr.codaLevel, pr.diphthong, pr.glide, pr.voices, pr.detune,
-        pr.width, pr.vibRate, pr.vibDepth, pr.velSens, pr.portamento, pr.mono };
-    for (int i = 0; i < 19; ++i)
+        pr.width, pr.vibRate, pr.vibDepth, pr.velSens, pr.portamento, pr.mono,
+        pr.autoSplit };
+    for (int i = 0; i < 20; ++i)
         s.values[snapIDs[i]] = values[i];
     return s;
 }
@@ -558,6 +575,9 @@ void ReviChoirENAudioProcessor::setLyricsText (const juce::String& text)
         lyricsText = text;
         parsedLyrics = std::make_shared<const keisoplug::ParsedLyrics> (
             keisoplug::parseLyrics (text));
+        parsedLyricsAutoSplit =
+            std::make_shared<const keisoplug::ParsedLyrics> (
+                keisoplug::parseLyrics (text, true));
     }
     lyricLineIndex.store (0);
     lyricSyllableIndex.store (0);
@@ -641,6 +661,12 @@ std::shared_ptr<const keisoplug::ParsedLyrics>
 ReviChoirENAudioProcessor::parsedLyricsSnapshot() const
 {
     const juce::ScopedLock lock (lyricsLock);
+    // Auto Split (v1.9.0): pick the matching parse. The
+    // raw parameter pointer is set in the constructor
+    // before any snapshot can be taken.
+    if (rawParams[20] != nullptr && rawParams[20]->load() > 0.5f
+        && parsedLyricsAutoSplit != nullptr)
+        return parsedLyricsAutoSplit;
     return parsedLyrics;
 }
 void ReviChoirENAudioProcessor::setTransportOverride (double ppq, int num,

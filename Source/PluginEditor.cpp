@@ -304,6 +304,15 @@ ReviChoirENAudioProcessorEditor::ReviChoirENAudioProcessorEditor (ReviChoirENAud
         std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
             apvts, ReviChoirENAudioProcessor::monoParameterID,
             monoButton);
+    setupSelectButton (autoSplitButton, "Auto Split");
+    autoSplitButton.setTooltip (
+        "Words ending in a stop or consonant cluster take "
+        "an extra note for the final consonant "
+        "(sweet = swee + t), no hyphens needed");
+    autoSplitAttachment =
+        std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+            apvts, ReviChoirENAudioProcessor::autoSplitParameterID,
+            autoSplitButton);
     refreshLyricDisplay();
 
     // --- Knobs, category order (SPEC section 6) ---
@@ -958,6 +967,8 @@ void ReviChoirENAudioProcessorEditor::resized()
         afterLyricsLabel.setBounds (row.removeFromLeft (84));
         row.removeFromLeft (4);
         afterLyricsBox.setBounds (row.removeFromLeft (110));
+        row.removeFromLeft (8);
+        autoSplitButton.setBounds (row);
     }
     {
         auto row = juce::Rectangle<int> (leftX, 432, leftW, 24);
